@@ -1,0 +1,134 @@
+package domain
+
+import (
+	"errors"
+	"math"
+	"strings"
+	"time"
+)
+
+const (
+	DateLayout      = "2006-01-02"
+	HoursPerWorkDay = 8.0
+)
+
+var (
+	ErrEmptyName         = errors.New("name is required")
+	ErrEmptyTitle        = errors.New("title is required")
+	ErrInvalidEmail      = errors.New("valid email is required")
+	ErrWeakPassword      = errors.New("password must be at least 6 characters")
+	ErrInvalidEstimate   = errors.New("estimate value must be greater than 0")
+	ErrInvalidUnit       = errors.New("estimate unit must be 'hours' or 'days'")
+	ErrInvalidDateFormat = errors.New("date must use YYYY-MM-DD format")
+	ErrInvalidDateRange  = errors.New("end_date cannot be earlier than start_date")
+	ErrInvalidStatus     = errors.New("status must be 'todo', 'in_progress', or 'done'")
+)
+
+func ValidateProjectInput(in ProjectInput) error {
+	if strings.TrimSpace(in.Name) == "" {
+		return ErrEmptyName
+	}
+	return nil
+}
+
+func ValidateLoginInput(email, password string) error {
+	e := strings.TrimSpace(email)
+	if e == "" || !strings.Contains(e, "@") || strings.HasPrefix(e, "@") || strings.HasSuffix(e, "@") {
+		return ErrInvalidEmail
+	}
+	if len(password) < 6 {
+		return ErrWeakPassword
+	}
+	return nil
+}
+
+func ValidateTaskInput(in TaskInput) error {
+	if strings.TrimSpace(in.Title) == "" {
+		return ErrEmptyTitle
+	}
+	if in.EstimateValue <= 0 || math.IsNaN(in.EstimateValue) || math.IsInf(in.EstimateValue, 0) {
+		return ErrInvalidEstimate
+	}
+	if in.EstimateUnit != EstimateHours && in.EstimateUnit != EstimateDays {
+		return ErrInvalidUnit
+	}
+
+	start, err := time.Parse(DateLayout, in.StartDate)
+	if err != nil {
+		return ErrInvalidDateFormat
+	}
+	end, err := time.Parse(DateLayout, in.EndDate)
+	if err != nil {
+		return ErrInvalidDateFormat
+	}
+	if end.Before(start) {
+		return ErrInvalidDateRange
+	}
+
+	status := in.Status
+	if status == "" {
+		status = StatusTodo
+	}
+	if status != StatusTodo && status != StatusInProgress && status != StatusDone {
+		return ErrInvalidStatus
+	}
+
+	return nil
+}
+
+func NormalizeEstimateToHours(value float64, unit EstimateUnit) float64 {
+	if unit == EstimateDays {
+		return value * HoursPerWorkDay
+	}
+	return value
+}
+
+func BuildTimelineSummary(tasks []Task) TimelineSummary {
+	if len(tasks) == 0 {
+		return TimelineSummary{}
+	}
+
+	var minStart, maxEnd time.Time
+	hasValidDates := false
+	doneCount := 0
+	totalHours := 0.0
+
+	for _, t := range tasks {
+		if t.Status == StatusDone {
+			doneCount++
+		}
+		totalHours += NormalizeEstimateToHours(t.EstimateValue, t.EstimateUnit)
+
+		s, errS := time.Parse(DateLayout, t.StartDate)
+		e, errE := time.Parse(DateLayout, t.EndDate)
+		if errS != nil || errE != nil {
+			continue
+		}
+		if !hasValidDates {
+			minStart = s
+			maxEnd = e
+			hasValidDates = true
+		} else {
+			if s.Before(minStart) {
+				minStart = s
+			}
+			if e.After(maxEnd) {
+				maxEnd = e
+			}
+		}
+	}
+
+	summary := TimelineSummary{
+		TotalTasks:    len(tasks),
+		DoneTasks:     doneCount,
+		TotalEstHours: math.Round(totalHours*100) / 100,
+	}
+
+	if hasValidDates {
+		summary.StartDate = minStart.Format(DateLayout)
+		summary.EndDate = maxEnd.Format(DateLayout)
+		summary.TotalSpanDays = int(maxEnd.Sub(minStart).Hours()/24) + 1
+	}
+
+	return summary
+}

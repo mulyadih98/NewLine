@@ -1,0 +1,120 @@
+package domain
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestValidateProjectInput(t *testing.T) {
+	if err := ValidateProjectInput(ProjectInput{Name: "NewLine Core"}); err != nil {
+		t.Fatalf("expected valid project, got error: %v", err)
+	}
+	if err := ValidateProjectInput(ProjectInput{Name: "   "}); !errors.Is(err, ErrEmptyName) {
+		t.Fatalf("expected ErrEmptyName, got: %v", err)
+	}
+}
+
+func TestValidateLoginInput(t *testing.T) {
+	tests := []struct {
+		name     string
+		email    string
+		password string
+		wantErr  error
+	}{
+		{"valid", "team@newline.local", "secret123", nil},
+		{"empty email", "", "secret123", ErrInvalidEmail},
+		{"missing at", "team.newline.local", "secret123", ErrInvalidEmail},
+		{"short password", "team@newline.local", "123", ErrWeakPassword},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateLoginInput(tc.email, tc.password)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateTaskInput(t *testing.T) {
+	base := TaskInput{
+		Title:         "Design timeline grid",
+		Description:   "Create compact Classic Slate grid",
+		EstimateValue: 4,
+		EstimateUnit:  EstimateHours,
+		StartDate:     "2026-01-05",
+		EndDate:       "2026-01-07",
+		Status:        StatusTodo,
+	}
+
+	tests := []struct {
+		name    string
+		mutate  func(*TaskInput)
+		wantErr error
+	}{
+		{"valid range", func(in *TaskInput) {}, nil},
+		{"same day valid", func(in *TaskInput) { in.EndDate = in.StartDate }, nil},
+		{"days unit valid", func(in *TaskInput) { in.EstimateUnit = EstimateDays; in.EstimateValue = 2.5 }, nil},
+		{"default empty status valid", func(in *TaskInput) { in.Status = "" }, nil},
+		{"empty title", func(in *TaskInput) { in.Title = "  " }, ErrEmptyTitle},
+		{"zero estimate", func(in *TaskInput) { in.EstimateValue = 0 }, ErrInvalidEstimate},
+		{"negative estimate", func(in *TaskInput) { in.EstimateValue = -2 }, ErrInvalidEstimate},
+		{"invalid unit", func(in *TaskInput) { in.EstimateUnit = "weeks" }, ErrInvalidUnit},
+		{"bad start date", func(in *TaskInput) { in.StartDate = "05-01-2026" }, ErrInvalidDateFormat},
+		{"bad end date", func(in *TaskInput) { in.EndDate = "not-a-date" }, ErrInvalidDateFormat},
+		{"end before start", func(in *TaskInput) { in.EndDate = "2026-01-04" }, ErrInvalidDateRange},
+		{"invalid status", func(in *TaskInput) { in.Status = "archived" }, ErrInvalidStatus},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			in := base
+			tc.mutate(&in)
+			err := ValidateTaskInput(in)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestBuildTimelineSummary(t *testing.T) {
+	empty := BuildTimelineSummary(nil)
+	if empty.TotalTasks != 0 || empty.TotalSpanDays != 0 {
+		t.Fatalf("expected empty summary, got %+v", empty)
+	}
+
+	tasks := []Task{
+		{
+			Title:         "Setup DB",
+			EstimateValue: 4,
+			EstimateUnit:  EstimateHours,
+			StartDate:     "2026-01-02",
+			EndDate:       "2026-01-03",
+			Status:        StatusDone,
+		},
+		{
+			Title:         "Build API",
+			EstimateValue: 2,
+			EstimateUnit:  EstimateDays,
+			StartDate:     "2026-01-04",
+			EndDate:       "2026-01-06",
+			Status:        StatusInProgress,
+		},
+	}
+
+	got := BuildTimelineSummary(tasks)
+	if got.StartDate != "2026-01-02" || got.EndDate != "2026-01-06" {
+		t.Fatalf("unexpected date span: %s .. %s", got.StartDate, got.EndDate)
+	}
+	if got.TotalSpanDays != 5 {
+		t.Fatalf("expected 5 span days, got %d", got.TotalSpanDays)
+	}
+	if got.TotalTasks != 2 || got.DoneTasks != 1 {
+		t.Fatalf("unexpected task counts: total=%d done=%d", got.TotalTasks, got.DoneTasks)
+	}
+	if got.TotalEstHours != 20 {
+		t.Fatalf("expected 20 total hours (4h + 2d*8h), got %v", got.TotalEstHours)
+	}
+}

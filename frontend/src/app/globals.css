@@ -1,0 +1,20 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    @apply bg-surface-subtle text-ink antialiased;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  * {
+    @apply border-border;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
