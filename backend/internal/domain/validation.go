@@ -21,9 +21,10 @@ var (
 	ErrInvalidUnit       = errors.New("estimate unit must be 'hours' or 'days'")
 	ErrInvalidDateFormat = errors.New("date must use YYYY-MM-DD format")
 	ErrInvalidDateRange  = errors.New("end_date cannot be earlier than start_date")
-	ErrInvalidStatus     = errors.New("status must be 'todo', 'in_progress', or 'done'")
+	ErrInvalidStatus     = errors.New("status must be a valid column key")
 	ErrInvalidProgress   = errors.New("progress must be between 0 and 100")
 	ErrInvalidNoteTag    = errors.New("tag must be 'adhoc', 'fix', 'note', or 'blocker'")
+	ErrEmptyBody         = errors.New("comment body is required")
 )
 
 func ValidateProjectInput(in ProjectInput) error {
@@ -67,17 +68,66 @@ func ValidateTaskInput(in TaskInput) error {
 		return ErrInvalidDateRange
 	}
 
-	status := in.Status
+	status := strings.TrimSpace(string(in.Status))
 	if status == "" {
-		status = StatusTodo
+		status = string(StatusTodo)
 	}
-	if status != StatusTodo && status != StatusInProgress && status != StatusDone {
+	if !isValidColumnKey(status) {
 		return ErrInvalidStatus
 	}
 	if in.Progress != nil && (*in.Progress < 0 || *in.Progress > 100) {
 		return ErrInvalidProgress
 	}
 
+	return nil
+}
+
+func isValidColumnKey(s string) bool {
+	if len(s) == 0 || len(s) > 40 {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func SlugifyColumnKey(name string) string {
+	s := strings.ToLower(strings.TrimSpace(name))
+	var b strings.Builder
+	prevUnderscore := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevUnderscore = false
+		} else if !prevUnderscore && b.Len() > 0 {
+			b.WriteRune('_')
+			prevUnderscore = true
+		}
+		if b.Len() >= 32 {
+			break
+		}
+	}
+	out := strings.Trim(b.String(), "_")
+	if out == "" {
+		return "col"
+	}
+	return out
+}
+
+func ValidateKanbanColumnInput(in KanbanColumnInput) error {
+	if strings.TrimSpace(in.Name) == "" {
+		return ErrEmptyName
+	}
+	return nil
+}
+
+func ValidateCommentInput(in TaskCommentInput) error {
+	if strings.TrimSpace(in.Body) == "" {
+		return ErrEmptyBody
+	}
 	return nil
 }
 

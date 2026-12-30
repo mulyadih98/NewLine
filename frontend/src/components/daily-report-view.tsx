@@ -14,17 +14,19 @@ function offsetDateISO(daysDelta: number): string {
 
 export function DailyReportView({ projectId }: { projectId?: string }) {
   const [date, setDate] = useState(todayISO);
+  const [assigneeId, setAssigneeId] = useState("");
   const [copied, setCopied] = useState(false);
 
   const reportQuery = useQuery({
-    queryKey: ["daily-report", projectId ?? "global", date],
+    queryKey: ["daily-report", projectId ?? "global", date, assigneeId],
     queryFn: () =>
       projectId
-        ? api.getProjectDailyReport(projectId, date)
-        : api.getGlobalDailyReport(date),
+        ? api.getProjectDailyReport(projectId, date, assigneeId || undefined)
+        : api.getGlobalDailyReport(date, assigneeId || undefined),
   });
 
   const report = reportQuery.data?.report;
+  const members = reportQuery.data?.members ?? [];
 
   async function handleCopy() {
     if (!report?.plain_text) return;
@@ -71,6 +73,21 @@ export function DailyReportView({ projectId }: { projectId?: string }) {
           >
             Yesterday
           </button>
+
+          {members.length > 0 ? (
+            <select
+              value={assigneeId}
+              onChange={(e) => setAssigneeId(e.target.value)}
+              className="border border-border bg-surface-subtle px-2.5 py-1 text-xs text-ink focus:border-accent focus:outline-none"
+            >
+              <option value="">All members</option>
+              {members.map((m) => (
+                <option key={m.user_id} value={m.user_id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
         </div>
 
         <button

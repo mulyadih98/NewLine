@@ -10,6 +10,7 @@ import {
 import type {
   EstimateUnit,
   Holiday,
+  ProjectMember,
   SubTask,
   SubTaskInput,
 } from "@/lib/types";
@@ -19,6 +20,7 @@ interface SubTaskFormModalProps {
   parentStartDate: string;
   initial?: SubTask | null;
   holidays: Holiday[];
+  members: ProjectMember[];
   submitting: boolean;
   serverError?: string | null;
   onClose: () => void;
@@ -31,6 +33,7 @@ export function SubTaskFormModal({
   parentStartDate,
   initial,
   holidays,
+  members,
   submitting,
   serverError,
   onClose,
@@ -51,6 +54,9 @@ export function SubTaskFormModal({
       calculateFinishDate(defaultStart, defaultVal, defaultUnit, holidayMap)
   );
   const [progress, setProgress] = useState(String(initial?.progress ?? 0));
+  const [assigneeId, setAssigneeId] = useState<string>(
+    initial?.assignee_id ?? ""
+  );
   const [error, setError] = useState<string | null>(null);
 
   function recalcEnd(nextStart: string, nextVal: string, nextUnit: EstimateUnit) {
@@ -90,6 +96,7 @@ export function SubTaskFormModal({
       progress: numProg,
       is_done: numProg >= 100,
       sort_order: initial?.sort_order ?? 0,
+      assignee_id: assigneeId || null,
     });
   }
 
@@ -133,6 +140,24 @@ export function SubTaskFormModal({
               required
               autoFocus
             />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-ink-secondary">
+              Assignee
+            </label>
+            <select
+              value={assigneeId}
+              onChange={(e) => setAssigneeId(e.target.value)}
+              className="w-full border border-border bg-surface px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
+            >
+              <option value="">Inherit / Unassigned</option>
+              {members.map((m) => (
+                <option key={m.user_id} value={m.user_id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="grid grid-cols-2 gap-3">

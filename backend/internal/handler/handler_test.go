@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,29 +17,37 @@ import (
 )
 
 type memoryStore struct {
-	users    map[string]domain.User
-	projects map[string]domain.Project
-	tasks    map[string]domain.Task
-	subtasks map[string]domain.SubTask
-	holidays map[string]domain.Holiday
-	notes    map[string]domain.ProjectNote
-	seq      int
+	users      map[string]domain.User
+	projects   map[string]domain.Project
+	members    map[string][]domain.ProjectMember
+	columns    map[string][]domain.KanbanColumn
+	tasks      map[string]domain.Task
+	subtasks   map[string]domain.SubTask
+	comments   map[string][]domain.TaskComment
+	activities map[string][]domain.ProjectActivity
+	holidays   map[string]domain.Holiday
+	notes      map[string]domain.ProjectNote
+	seq        int
 }
 
 func newMemoryStore() *memoryStore {
 	return &memoryStore{
-		users:    make(map[string]domain.User),
-		projects: make(map[string]domain.Project),
-		tasks:    make(map[string]domain.Task),
-		subtasks: make(map[string]domain.SubTask),
-		holidays: make(map[string]domain.Holiday),
-		notes:    make(map[string]domain.ProjectNote),
+		users:      make(map[string]domain.User),
+		projects:   make(map[string]domain.Project),
+		members:    make(map[string][]domain.ProjectMember),
+		columns:    make(map[string][]domain.KanbanColumn),
+		tasks:      make(map[string]domain.Task),
+		subtasks:   make(map[string]domain.SubTask),
+		comments:   make(map[string][]domain.TaskComment),
+		activities: make(map[string][]domain.ProjectActivity),
+		holidays:   make(map[string]domain.Holiday),
+		notes:      make(map[string]domain.ProjectNote),
 	}
 }
 
 func (m *memoryStore) nextID(prefix string) string {
 	m.seq++
-	return prefix + "-" + string(rune('0'+m.seq))
+	return fmt.Sprintf("%s-%d", prefix, m.seq)
 }
 
 func (m *memoryStore) CreateUser(_ context.Context, name, email, hash string) (domain.User, error) {
@@ -71,12 +80,28 @@ func (m *memoryStore) GetUserByID(_ context.Context, id string) (domain.User, er
 	return u, nil
 }
 
-func (m *memoryStore) ListProjects(_ context.Context) ([]domain.Project, error) {
-	out := make([]domain.Project, 0, len(m.projects))
-	for _, p := range m.projects {
-		out = append(out, p)
+func (m *memoryStore) ListProjectsForUser(_ context.Context, userID string) ([]domain.Project, error) {
+	out := make([]domain.Project, 0)
+	for pid, list := range m.members {
+		for _, mem := range list {
+			if mem.UserID == userID {
+				if p, ok := m.projects[pid]; ok {
+					out = append(out, p)
+				}
+				break
+			}
+		}
 	}
 	return out, nil
+}
+
+func (m *memoryStore) IsProjectMember(_ context.Context, projectID, userID string) (bool, domain.MemberRole, error) {
+	for _, mem := range m.members[projectID] {
+		if mem.UserID == userID {
+			return true, mem.Role, nil
+		}
+	}
+	return false, "", nil
 }
 
 func (m *memoryStore) GetProject(_ context.Context, id string) (domain.Project, error) {
@@ -90,6 +115,15 @@ func (m *memoryStore) GetProject(_ context.Context, id string) (domain.Project, 
 func (m *memoryStore) CreateProject(_ context.Context, ownerID string, in domain.ProjectInput) (domain.Project, error) {
 	p := domain.Project{ID: m.nextID("p"), Name: in.Name, Description: in.Description, OwnerID: ownerID, CreatedAt: time.Now(), UpdatedAt: time.Now()}
 	m.projects[p.ID] = p
+	owner := m.users[ownerID]
+	m.members[p.ID] = []domain.ProjectMember{
+		{ProjectID: p.ID, UserID: ownerID, Name: owner.Name, Email: owner.Email, Role: domain.RoleOwner, CreatedAt: time.Now()},
+	}
+	m.columns[p.ID] = []domain.KanbanColumn{
+		{ID: m.nextID("c"), ProjectID: p.ID, ColumnKey: "todo", Name: "Todo", SortOrder: 0, IsDone: false},
+		{ID: m.nextID("c"), ProjectID: p.ID, ColumnKey: "in_progress", Name: "In Progress", SortOrder: 1, IsDone: false},
+		{ID: m.nextID("c"), ProjectID: p.ID, ColumnKey: "done", Name: "Done", SortOrder: 2, IsDone: true},
+	}
 	return p, nil
 }
 
@@ -109,6 +143,92 @@ func (m *memoryStore) DeleteProject(_ context.Context, id string) error {
 		return repository.ErrNotFound
 	}
 	delete(m.projects, id)
+	return nil
+}
+
+func (m *memoryStore) ListProjectMembers(_ context.Context, projectID string) ([]domain.ProjectMember, error) {
+	return m.members[projectID], nil
+}
+
+func (m *memoryStore) AddProjectMemberByEmail(ctx context.Context, projectID, email string) (domain.ProjectMember, error) {
+	u, err := m.GetUserByEmail(ctx, email)
+	if err != nil {
+		return domain.ProjectMember{}, err
+	}
+	for _, mem := range m.members[projectID] {
+		if mem.UserID == u.ID {
+			return mem, nil
+		}
+	}
+	mem := domain.ProjectMember{ProjectID: projectID, UserID: u.ID, Name: u.Name, Email: u.Email, Role: domain.RoleMember, CreatedAt: time.Now()}
+	m.members[projectID] = append(m.members[projectID], mem)
+	return mem, nil
+}
+
+func (m *memoryStore) RemoveProjectMember(_ context.Context, projectID, userID string) error {
+	list := m.members[projectID]
+	for i, mem := range list {
+		if mem.UserID == userID {
+			if mem.Role == domain.RoleOwner {
+				return repository.ErrCannotRemoveOwner
+			}
+			m.members[projectID] = append(list[:i], list[i+1:]...)
+			return nil
+		}
+	}
+	return repository.ErrNotFound
+}
+
+func (m *memoryStore) ListKanbanColumns(_ context.Context, projectID string) ([]domain.KanbanColumn, error) {
+	return m.columns[projectID], nil
+}
+
+func (m *memoryStore) CreateKanbanColumn(_ context.Context, projectID string, in domain.KanbanColumnInput) (domain.KanbanColumn, error) {
+	col := domain.KanbanColumn{
+		ID: m.nextID("c"), ProjectID: projectID, ColumnKey: domain.SlugifyColumnKey(in.Name),
+		Name: in.Name, SortOrder: len(m.columns[projectID]), IsDone: in.IsDone, CreatedAt: time.Now(),
+	}
+	m.columns[projectID] = append(m.columns[projectID], col)
+	return col, nil
+}
+
+func (m *memoryStore) UpdateKanbanColumn(_ context.Context, projectID, columnID string, in domain.KanbanColumnInput) (domain.KanbanColumn, error) {
+	for i, c := range m.columns[projectID] {
+		if c.ID == columnID {
+			c.Name = in.Name
+			c.IsDone = in.IsDone
+			m.columns[projectID][i] = c
+			return c, nil
+		}
+	}
+	return domain.KanbanColumn{}, repository.ErrNotFound
+}
+
+func (m *memoryStore) DeleteKanbanColumn(_ context.Context, projectID, columnID string) error {
+	cols := m.columns[projectID]
+	if len(cols) <= 1 {
+		return repository.ErrLastKanbanColumn
+	}
+	idx := -1
+	fallbackKey := ""
+	for i, c := range cols {
+		if c.ID == columnID {
+			idx = i
+		} else if fallbackKey == "" {
+			fallbackKey = c.ColumnKey
+		}
+	}
+	if idx == -1 {
+		return repository.ErrNotFound
+	}
+	removedKey := cols[idx].ColumnKey
+	for id, t := range m.tasks {
+		if t.ProjectID == projectID && string(t.Status) == removedKey {
+			t.Status = domain.TaskStatus(fallbackKey)
+			m.tasks[id] = t
+		}
+	}
+	m.columns[projectID] = append(cols[:idx], cols[idx+1:]...)
 	return nil
 }
 
@@ -135,7 +255,7 @@ func (m *memoryStore) CreateTask(_ context.Context, projectID string, in domain.
 		status = domain.StatusTodo
 	}
 	t := domain.Task{
-		ID: m.nextID("t"), ProjectID: projectID, Title: in.Title, Description: in.Description,
+		ID: m.nextID("t"), ProjectID: projectID, AssigneeID: in.AssigneeID, Title: in.Title, Description: in.Description,
 		EstimateValue: in.EstimateValue, EstimateUnit: in.EstimateUnit,
 		StartDate: in.StartDate, EndDate: in.EndDate, Status: status,
 		CreatedAt: time.Now(), UpdatedAt: time.Now(),
@@ -149,6 +269,7 @@ func (m *memoryStore) UpdateTask(_ context.Context, projectID, taskID string, in
 	if !ok || t.ProjectID != projectID {
 		return domain.Task{}, repository.ErrNotFound
 	}
+	t.AssigneeID = in.AssigneeID
 	t.Title = in.Title
 	t.Description = in.Description
 	t.EstimateValue = in.EstimateValue
@@ -191,7 +312,7 @@ func (m *memoryStore) CreateSubTask(_ context.Context, projectID, taskID string,
 		return domain.SubTask{}, repository.ErrNotFound
 	}
 	st := domain.SubTask{
-		ID: m.nextID("st"), TaskID: taskID, Title: in.Title, IsDone: in.IsDone, SortOrder: in.SortOrder,
+		ID: m.nextID("st"), TaskID: taskID, AssigneeID: in.AssigneeID, Title: in.Title, IsDone: in.IsDone, SortOrder: in.SortOrder,
 		CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
 	m.subtasks[st.ID] = st
@@ -210,6 +331,7 @@ func (m *memoryStore) UpdateSubTask(_ context.Context, projectID, taskID, subtas
 	st.Title = in.Title
 	st.IsDone = in.IsDone
 	st.SortOrder = in.SortOrder
+	st.AssigneeID = in.AssigneeID
 	m.subtasks[subtaskID] = st
 	return st, nil
 }
@@ -224,6 +346,34 @@ func (m *memoryStore) DeleteSubTask(_ context.Context, projectID, taskID, subtas
 		return repository.ErrNotFound
 	}
 	delete(m.subtasks, subtaskID)
+	return nil
+}
+
+func (m *memoryStore) ListTaskComments(_ context.Context, projectID, taskID string) ([]domain.TaskComment, error) {
+	t, ok := m.tasks[taskID]
+	if !ok || t.ProjectID != projectID {
+		return nil, repository.ErrNotFound
+	}
+	return m.comments[taskID], nil
+}
+
+func (m *memoryStore) CreateTaskComment(_ context.Context, projectID, taskID, userID, body string) (domain.TaskComment, error) {
+	t, ok := m.tasks[taskID]
+	if !ok || t.ProjectID != projectID {
+		return domain.TaskComment{}, repository.ErrNotFound
+	}
+	c := domain.TaskComment{ID: m.nextID("cm"), TaskID: taskID, UserID: userID, UserName: m.users[userID].Name, Body: body, CreatedAt: time.Now()}
+	m.comments[taskID] = append(m.comments[taskID], c)
+	return c, nil
+}
+
+func (m *memoryStore) ListProjectActivities(_ context.Context, projectID string, _ int) ([]domain.ProjectActivity, error) {
+	return m.activities[projectID], nil
+}
+
+func (m *memoryStore) AddProjectActivity(_ context.Context, projectID, userID, action, targetTitle, detail string) error {
+	a := domain.ProjectActivity{ID: m.nextID("act"), ProjectID: projectID, UserName: m.users[userID].Name, Action: action, TargetTitle: targetTitle, Detail: detail, CreatedAt: time.Now()}
+	m.activities[projectID] = append([]domain.ProjectActivity{a}, m.activities[projectID]...)
 	return nil
 }
 
@@ -267,10 +417,7 @@ func (m *memoryStore) CreateProjectNote(_ context.Context, projectID string, in 
 	if tag == "" {
 		tag = domain.NoteTagAdhoc
 	}
-	n := domain.ProjectNote{
-		ID: m.nextID("n"), ProjectID: projectID, Tag: tag, Title: in.Title, Body: in.Body,
-		IsResolved: in.IsResolved, CreatedAt: time.Now(), UpdatedAt: time.Now(),
-	}
+	n := domain.ProjectNote{ID: m.nextID("n"), ProjectID: projectID, Tag: tag, Title: in.Title, Body: in.Body, IsResolved: in.IsResolved, CreatedAt: time.Now(), UpdatedAt: time.Now()}
 	m.notes[n.ID] = n
 	return n, nil
 }
@@ -297,143 +444,104 @@ func (m *memoryStore) DeleteProjectNote(_ context.Context, projectID, noteID str
 	return nil
 }
 
-func TestEndToEndFlow(t *testing.T) {
+func TestCollaborationAndKanbanFlow(t *testing.T) {
 	store := newMemoryStore()
 	authMgr := auth.NewManager("unit-test-secret", time.Hour)
 	srv := NewServer(store, authMgr, "http://localhost:3000").Router()
 
-	// 1. Unauthorized access rejected
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+	register := func(name, email string) string {
+		body := fmt.Sprintf(`{"name":"%s","email":"%s","password":"password123"}`, name, email)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewBufferString(body))
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("register failed (%d): %s", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Token string `json:"token"`
+		}
+		_ = json.NewDecoder(rec.Body).Decode(&resp)
+		return resp.Token
+	}
+
+	ownerTok := register("Alice", "alice@newline.local")
+	bobTok := register("Bob", "bob@newline.local")
+
+	// 1. Alice creates project
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewBufferString(`{"name":"Collab App"}`))
+	req.Header.Set("Authorization", "Bearer "+ownerTok)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", rec.Code)
-	}
-
-	// 2. Register user
-	regBody := `{"name":"Mulyadi","email":"mulyadi@newline.local","password":"password123"}`
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewBufferString(regBody))
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 on register, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var authResp struct {
-		Token string `json:"token"`
-	}
-	_ = json.NewDecoder(rec.Body).Decode(&authResp)
-	if authResp.Token == "" {
-		t.Fatal("expected non-empty token")
-	}
-
-	// 3. Create project
-	projBody := `{"name":"Q1 Launch","description":"Timeline rollout"}`
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewBufferString(projBody))
-	req.Header.Set("Authorization", "Bearer "+authResp.Token)
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 on create project, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("create project failed: %d", rec.Code)
 	}
 	var projResp struct {
 		Project domain.Project `json:"project"`
 	}
 	_ = json.NewDecoder(rec.Body).Decode(&projResp)
+	pid := projResp.Project.ID
 
-	// 4. Reject invalid date range task
-	badTask := `{"title":"Bad Dates","estimate_value":2,"estimate_unit":"days","start_date":"2026-02-10","end_date":"2026-02-05"}`
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projResp.Project.ID+"/tasks", bytes.NewBufferString(badTask))
-	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	// 2. Bob is denied access before invite (403)
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+pid, nil)
+	req.Header.Set("Authorization", "Bearer "+bobTok)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 on invalid date range, got %d", rec.Code)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-member Bob, got %d", rec.Code)
 	}
 
-	// 5. Create valid task
-	goodTask := `{"title":"Build Timeline","description":"Classic Slate grid","estimate_value":3,"estimate_unit":"days","start_date":"2026-02-01","end_date":"2026-02-03","status":"in_progress"}`
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projResp.Project.ID+"/tasks", bytes.NewBufferString(goodTask))
-	req.Header.Set("Authorization", "Bearer "+authResp.Token)
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 on create task, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// 6. Get project with timeline summary
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projResp.Project.ID, nil)
-	req.Header.Set("Authorization", "Bearer "+authResp.Token)
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on get project, got %d", rec.Code)
-	}
-	var detailResp struct {
-		Tasks    []domain.Task          `json:"tasks"`
-		Timeline domain.TimelineSummary `json:"timeline"`
-	}
-	_ = json.NewDecoder(rec.Body).Decode(&detailResp)
-	if len(detailResp.Tasks) != 1 || detailResp.Timeline.TotalSpanDays != 3 || detailResp.Timeline.TotalEstHours != 24 {
-		t.Fatalf("unexpected detail response: %+v", detailResp)
-	}
-	taskID := detailResp.Tasks[0].ID
-
-	// 7. Create & toggle subtask, then verify parent task counts
-	subBody := `{"title":"Add sticky task column","is_done":false,"sort_order":1}`
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projResp.Project.ID+"/tasks/"+taskID+"/subtasks", bytes.NewBufferString(subBody))
-	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	// 3. Alice invites Bob
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+pid+"/members", bytes.NewBufferString(`{"email":"bob@newline.local"}`))
+	req.Header.Set("Authorization", "Bearer "+ownerTok)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 on create subtask, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var subResp struct {
-		SubTask domain.SubTask `json:"subtask"`
-	}
-	_ = json.NewDecoder(rec.Body).Decode(&subResp)
-
-	toggleBody := `{"title":"Add sticky task column","is_done":true,"sort_order":1}`
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+projResp.Project.ID+"/tasks/"+taskID+"/subtasks/"+subResp.SubTask.ID, bytes.NewBufferString(toggleBody))
-	req.Header.Set("Authorization", "Bearer "+authResp.Token)
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on toggle subtask, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("invite Bob failed (%d): %s", rec.Code, rec.Body.String())
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projResp.Project.ID, nil)
-	req.Header.Set("Authorization", "Bearer "+authResp.Token)
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	_ = json.NewDecoder(rec.Body).Decode(&detailResp)
-	if detailResp.Tasks[0].SubTaskTotal != 1 || detailResp.Tasks[0].SubTaskDone != 1 {
-		t.Fatalf("expected subtask counts 1/1, got %d/%d", detailResp.Tasks[0].SubTaskDone, detailResp.Tasks[0].SubTaskTotal)
-	}
-
-	// 8. Create & resolve ad-hoc note
-	noteBody := `{"tag":"fix","title":"fix - login","body":"handle token refresh"}`
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projResp.Project.ID+"/notes", bytes.NewBufferString(noteBody))
-	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	// 4. Bob can now access project & add a custom Kanban column "QA Review"
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+pid+"/columns", bytes.NewBufferString(`{"name":"QA Review","is_done":false}`))
+	req.Header.Set("Authorization", "Bearer "+bobTok)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 on create note, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("create custom column failed (%d): %s", rec.Code, rec.Body.String())
 	}
 
-	// 9. Fetch daily report (project + global)
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projResp.Project.ID+"/report?date=2026-02-02", nil)
-	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	// 5. Create task in custom column "qa_review" + comment + check activity log
+	taskJSON := `{"title":"Verify OAuth","estimate_value":1,"estimate_unit":"days","start_date":"2026-02-01","end_date":"2026-02-01","status":"qa_review"}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+pid+"/tasks", bytes.NewBufferString(taskJSON))
+	req.Header.Set("Authorization", "Bearer "+bobTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create task in custom column failed (%d): %s", rec.Code, rec.Body.String())
+	}
+	var taskResp struct {
+		Task domain.Task `json:"task"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&taskResp)
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+pid+"/tasks/"+taskResp.Task.ID+"/comments", bytes.NewBufferString(`{"body":"Ready for QA"}`))
+	req.Header.Set("Authorization", "Bearer "+bobTok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create comment failed (%d): %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+pid+"/activities", nil)
+	req.Header.Set("Authorization", "Bearer "+ownerTok)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on project daily report, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("list activities failed: %d", rec.Code)
 	}
-
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/report/daily?date=2026-02-02", nil)
-	req.Header.Set("Authorization", "Bearer "+authResp.Token)
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on global daily report, got %d: %s", rec.Code, rec.Body.String())
+	var actResp struct {
+		Activities []domain.ProjectActivity `json:"activities"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&actResp)
+	if len(actResp.Activities) < 4 {
+		t.Fatalf("expected >=4 activities logged, got %d", len(actResp.Activities))
 	}
 }

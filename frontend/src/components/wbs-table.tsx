@@ -47,9 +47,12 @@ export function WBSTable({
           <tr className="border-b border-border bg-surface-muted/70 text-[11px] font-semibold text-ink-secondary">
             <th className="border-r border-border px-4 py-2.5">Task Name</th>
             <th className="w-28 border-r border-border px-3 py-2.5">
+              Assignee
+            </th>
+            <th className="w-28 border-r border-border px-3 py-2.5">
               Progress
             </th>
-            <th className="w-32 border-r border-border px-3 py-2.5">
+            <th className="w-28 border-r border-border px-3 py-2.5">
               Duration
             </th>
             <th className="w-28 border-r border-border px-3 py-2.5">Start</th>
@@ -106,6 +109,13 @@ export function WBSTable({
                         Sub
                       </button>
                     </div>
+                  </td>
+
+                  <td
+                    onClick={() => onEditTask(task)}
+                    className="cursor-pointer border-r border-border px-3 py-2 text-xs text-ink-secondary"
+                  >
+                    {task.assignee_name || "—"}
                   </td>
 
                   <td
@@ -183,6 +193,13 @@ export function WBSTable({
 
                         <td
                           onClick={() => onEditSubTask(task, st)}
+                          className="cursor-pointer border-r border-border px-3 py-1.5 text-xs text-ink-muted"
+                        >
+                          {st.assignee_name || "—"}
+                        </td>
+
+                        <td
+                          onClick={() => onEditSubTask(task, st)}
                           className="cursor-pointer border-r border-border px-3 py-1.5 font-mono text-ink-secondary tabular-nums"
                         >
                           {st.progress}%
@@ -222,6 +239,7 @@ export function WBSTable({
         <tfoot>
           <tr className="border-t-2 border-border-strong bg-surface-subtle">
             <td className="border-r border-border px-4 py-2 text-ink-muted" />
+            <td className="border-r border-border px-3 py-2 text-ink-muted" />
             <td className="border-r border-border px-3 py-2 text-ink-muted" />
             <td className="border-r border-border px-3 py-2 font-mono font-semibold text-ink tabular-nums whitespace-nowrap">
               {formatTotalDays(summary.total_estimate_days)}

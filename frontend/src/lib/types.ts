@@ -1,5 +1,6 @@
 export type EstimateUnit = "hours" | "days";
-export type TaskStatus = "todo" | "in_progress" | "done";
+export type TaskStatus = string;
+export type MemberRole = "owner" | "member";
 
 export interface User {
   id: string;
@@ -18,9 +19,36 @@ export interface Project {
   updated_at: string;
 }
 
+export interface ProjectMember {
+  project_id: string;
+  user_id: string;
+  name: string;
+  email: string;
+  role: MemberRole;
+  created_at: string;
+}
+
+export interface KanbanColumn {
+  id: string;
+  project_id: string;
+  column_key: string;
+  name: string;
+  sort_order: number;
+  is_done: boolean;
+  created_at: string;
+}
+
+export interface KanbanColumnInput {
+  name: string;
+  sort_order?: number;
+  is_done: boolean;
+}
+
 export interface SubTask {
   id: string;
   task_id: string;
+  assignee_id?: string | null;
+  assignee_name?: string;
   title: string;
   is_done: boolean;
   progress: number;
@@ -37,6 +65,7 @@ export interface Task {
   id: string;
   project_id: string;
   assignee_id?: string | null;
+  assignee_name?: string;
   title: string;
   description: string;
   estimate_value: number;
@@ -50,6 +79,26 @@ export interface Task {
   subtasks?: SubTask[];
   created_at: string;
   updated_at: string;
+}
+
+export interface TaskComment {
+  id: string;
+  task_id: string;
+  user_id: string;
+  user_name: string;
+  body: string;
+  created_at: string;
+}
+
+export interface ProjectActivity {
+  id: string;
+  project_id: string;
+  user_id?: string | null;
+  user_name: string;
+  action: string;
+  target_title: string;
+  detail: string;
+  created_at: string;
 }
 
 export interface Holiday {
@@ -90,6 +139,7 @@ export interface DailyReportItem {
   project_name: string;
   parent_title?: string;
   title: string;
+  assignee_name?: string;
   progress: number;
   duration: string;
   start_date: string;
@@ -130,6 +180,7 @@ export interface SubTaskInput {
   start_date: string;
   end_date: string;
   sort_order?: number;
+  assignee_id?: string | null;
 }
 
 export interface TimelineSummary {
@@ -156,4 +207,5 @@ export interface TaskInput {
   end_date: string;
   status: TaskStatus;
   progress?: number;
+  assignee_id?: string | null;
 }

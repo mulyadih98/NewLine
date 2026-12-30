@@ -1,8 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { X } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Send, X } from "lucide-react";
 import { z } from "zod";
+import { api, ApiError } from "@/lib/api";
 import {
   buildHolidayMap,
   calculateFinishDate,
@@ -11,6 +13,8 @@ import {
 import type {
   EstimateUnit,
   Holiday,
+  KanbanColumn,
+  ProjectMember,
   Task,
   TaskInput,
   TaskStatus,
@@ -24,8 +28,9 @@ const taskSchema = z
     estimate_unit: z.enum(["hours", "days"]),
     start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Invalid start date"),
     end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Invalid finish date"),
-    status: z.enum(["todo", "in_progress", "done"]),
+    status: z.string().min(1),
     progress: z.number().min(0).max(100),
+    assignee_id: z.string().nullable().optional(),
   })
   .refine((v) => v.end_date >= v.start_date, {
     message: "Finish date cannot be earlier than start date",
@@ -33,8 +38,11 @@ const taskSchema = z
   });
 
 interface TaskFormModalProps {
+  projectId: string;
   initial?: Task | null;
   holidays: Holiday[];
+  members: ProjectMember[];
+  columns: KanbanColumn[];
   submitting: boolean;
   serverError?: string | null;
   onClose: () => void;
@@ -43,17 +51,22 @@ interface TaskFormModalProps {
 }
 
 export function TaskFormModal({
+  projectId,
   initial,
   holidays,
+  members,
+  columns,
   submitting,
   serverError,
   onClose,
   onSubmit,
   onDelete,
 }: TaskFormModalProps) {
+  const queryClient = useQueryClient();
   const holidayMap = useMemo(() => buildHolidayMap(holidays), [holidays]);
   const defaultDate = todayISO();
   const hasSubTasks = (initial?.subtasks?.length ?? 0) > 0;
+  const defaultStatus = columns[0]?.column_key ?? "todo";
 
   const [title, setTitle] = useState(initial?.title ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
@@ -68,9 +81,41 @@ export function TaskFormModal({
     initial?.end_date ??
       calculateFinishDate(defaultDate, 1, "days", holidayMap)
   );
-  const [status, setStatus] = useState<TaskStatus>(initial?.status ?? "todo");
+  const [status, setStatus] = useState<TaskStatus>(
+    initial?.status ?? defaultStatus
+  );
   const [progress, setProgress] = useState(String(initial?.progress ?? 0));
+  const [assigneeId, setAssigneeId] = useState<string>(
+    initial?.assignee_id ?? ""
+  );
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const [commentBody, setCommentBody] = useState("");
+  const [commentError, setCommentError] = useState<string | null>(null);
+
+  const commentsQuery = useQuery({
+    queryKey: ["task-comments", projectId, initial?.id],
+    queryFn: () => api.listTaskComments(projectId, initial!.id),
+    enabled: Boolean(initial?.id),
+  });
+
+  const addCommentMutation = useMutation({
+    mutationFn: (body: string) =>
+      api.createTaskComment(projectId, initial!.id, body),
+    onSuccess: () => {
+      setCommentBody("");
+      setCommentError(null);
+      queryClient.invalidateQueries({
+        queryKey: ["task-comments", projectId, initial?.id],
+      });
+      queryClient.invalidateQueries({ queryKey: ["activities", projectId] });
+    },
+    onError: (err) => {
+      setCommentError(
+        err instanceof ApiError ? err.message : "Failed to post comment"
+      );
+    },
+  });
 
   function recalcEnd(nextStart: string, nextVal: string, nextUnit: EstimateUnit) {
     const num = Number(nextVal);
@@ -92,6 +137,7 @@ export function TaskFormModal({
       end_date: endDate,
       status,
       progress: Math.max(0, Math.min(100, Math.round(Number(progress) || 0))),
+      assignee_id: assigneeId || null,
     });
 
     if (!parsed.success) {
@@ -101,6 +147,8 @@ export function TaskFormModal({
 
     onSubmit(parsed.data);
   }
+
+  const comments = commentsQuery.data?.comments ?? [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/30 p-4">
@@ -132,7 +180,7 @@ export function TaskFormModal({
               <span className="font-mono font-medium">
                 {initial?.subtasks?.length}
               </span>{" "}
-              sub-task(s). Edit individual sub-tasks directly in the WBS table.
+              sub-task(s).
             </div>
           ) : null}
 
@@ -164,7 +212,52 @@ export function TaskFormModal({
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-ink-secondary">
+                Assignee
+              </label>
+              <select
+                value={assigneeId}
+                onChange={(e) => setAssigneeId(e.target.value)}
+                className="w-full border border-border bg-surface px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
+              >
+                <option value="">Unassigned</option>
+                {members.map((m) => (
+                  <option key={m.user_id} value={m.user_id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-ink-secondary">
+                Column / Status
+              </label>
+              <select
+                value={status}
+                onChange={(e) => {
+                  const key = e.target.value;
+                  setStatus(key);
+                  const col = columns.find((c) => c.column_key === key);
+                  if (!hasSubTasks) {
+                    if (col?.is_done) setProgress("100");
+                    else if (key === "todo") setProgress("0");
+                  }
+                }}
+                className="w-full border border-border bg-surface px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
+              >
+                {columns.map((c) => (
+                  <option key={c.id} value={c.column_key}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-ink-secondary">
                 Duration
@@ -210,36 +303,9 @@ export function TaskFormModal({
                 step="5"
                 value={progress}
                 disabled={hasSubTasks}
-                onChange={(e) => {
-                  setProgress(e.target.value);
-                  const n = Number(e.target.value);
-                  if (n >= 100) setStatus("done");
-                  else if (n > 0) setStatus("in_progress");
-                  else setStatus("todo");
-                }}
+                onChange={(e) => setProgress(e.target.value)}
                 className="w-full border border-border bg-surface px-3 py-1.5 font-mono text-sm text-ink tabular-nums focus:border-accent focus:outline-none disabled:bg-surface-muted disabled:text-ink-muted"
               />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-ink-secondary">
-                Status
-              </label>
-              <select
-                value={status}
-                disabled={hasSubTasks}
-                onChange={(e) => {
-                  const s = e.target.value as TaskStatus;
-                  setStatus(s);
-                  if (s === "done") setProgress("100");
-                  else if (s === "todo") setProgress("0");
-                }}
-                className="w-full border border-border bg-surface px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none disabled:bg-surface-muted disabled:text-ink-muted"
-              >
-                <option value="todo">Todo</option>
-                <option value="in_progress">In Progress</option>
-                <option value="done">Done</option>
-              </select>
             </div>
           </div>
 
@@ -274,16 +340,6 @@ export function TaskFormModal({
               />
             </div>
           </div>
-
-          {!hasSubTasks ? (
-            <p className="text-[11px] text-ink-muted">
-              Finish date auto-calculates skipping Saturdays, Sundays
-              {holidays.length > 0
-                ? ` and ${holidays.length} project holiday(s)`
-                : ""}
-              .
-            </p>
-          ) : null}
 
           <div className="flex items-center justify-between border-t border-border pt-4">
             {initial && onDelete ? (
@@ -321,6 +377,79 @@ export function TaskFormModal({
             </div>
           </div>
         </form>
+
+        {/* Task Comments */}
+        {initial ? (
+          <div className="border-t border-border bg-surface-subtle p-5">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold text-ink">
+                Discussion ({comments.length})
+              </span>
+            </div>
+
+            {commentError ? (
+              <div className="mb-2 border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+                {commentError}
+              </div>
+            ) : null}
+
+            <div className="mb-3 flex gap-1.5">
+              <input
+                type="text"
+                value={commentBody}
+                onChange={(e) => setCommentBody(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && commentBody.trim()) {
+                    e.preventDefault();
+                    addCommentMutation.mutate(commentBody.trim());
+                  }
+                }}
+                placeholder="Write a comment and press Enter..."
+                className="w-full border border-border bg-surface px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (commentBody.trim()) {
+                    addCommentMutation.mutate(commentBody.trim());
+                  }
+                }}
+                disabled={addCommentMutation.isPending || !commentBody.trim()}
+                className="inline-flex shrink-0 items-center gap-1 border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface-muted disabled:opacity-50"
+              >
+                <Send className="h-3 w-3" />
+                Post
+              </button>
+            </div>
+
+            {commentsQuery.isLoading ? (
+              <p className="text-xs text-ink-muted">Loading comments...</p>
+            ) : comments.length === 0 ? (
+              <p className="text-xs text-ink-muted">No comments yet.</p>
+            ) : (
+              <ul className="space-y-2">
+                {comments.map((c) => (
+                  <li
+                    key={c.id}
+                    className="border border-border bg-surface px-3 py-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-ink">
+                        {c.user_name}
+                      </span>
+                      <span className="font-mono text-[10px] text-ink-muted tabular-nums">
+                        {c.created_at.slice(0, 16).replace("T", " ")}
+                      </span>
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap text-ink-secondary">
+                      {c.body}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
       </div>
     </div>
   );

@@ -2,14 +2,20 @@ import type {
   DailyReport,
   Holiday,
   HolidayInput,
+  KanbanColumn,
+  KanbanColumnInput,
+  MemberRole,
   Project,
+  ProjectActivity,
   ProjectInput,
+  ProjectMember,
   ProjectNote,
   ProjectNoteInput,
   SubTask,
   SubTaskInput,
   SubTaskProgress,
   Task,
+  TaskComment,
   TaskInput,
   TimelineSummary,
   User,
@@ -122,15 +128,51 @@ export const api = {
   getProject(projectId: string) {
     return request<{
       project: Project;
+      role: MemberRole;
       tasks: Task[];
       holidays: Holiday[];
       notes: ProjectNote[];
+      members: ProjectMember[];
+      columns: KanbanColumn[];
       timeline: TimelineSummary;
     }>(`/api/v1/projects/${projectId}`);
   },
 
   deleteProject(projectId: string) {
     return request<void>(`/api/v1/projects/${projectId}`, {
+      method: "DELETE",
+    });
+  },
+
+  addMember(projectId: string, email: string) {
+    return request<{ member: ProjectMember }>(
+      `/api/v1/projects/${projectId}/members`,
+      { method: "POST", body: JSON.stringify({ email }) }
+    );
+  },
+
+  removeMember(projectId: string, userId: string) {
+    return request<void>(`/api/v1/projects/${projectId}/members/${userId}`, {
+      method: "DELETE",
+    });
+  },
+
+  createColumn(projectId: string, input: KanbanColumnInput) {
+    return request<{ column: KanbanColumn }>(
+      `/api/v1/projects/${projectId}/columns`,
+      { method: "POST", body: JSON.stringify(input) }
+    );
+  },
+
+  updateColumn(projectId: string, columnId: string, input: KanbanColumnInput) {
+    return request<{ column: KanbanColumn }>(
+      `/api/v1/projects/${projectId}/columns/${columnId}`,
+      { method: "PUT", body: JSON.stringify(input) }
+    );
+  },
+
+  deleteColumn(projectId: string, columnId: string) {
+    return request<void>(`/api/v1/projects/${projectId}/columns/${columnId}`, {
       method: "DELETE",
     });
   },
@@ -145,10 +187,7 @@ export const api = {
   updateTask(projectId: string, taskId: string, input: TaskInput) {
     return request<{ task: Task }>(
       `/api/v1/projects/${projectId}/tasks/${taskId}`,
-      {
-        method: "PUT",
-        body: JSON.stringify(input),
-      }
+      { method: "PUT", body: JSON.stringify(input) }
     );
   },
 
@@ -167,10 +206,7 @@ export const api = {
   createSubTask(projectId: string, taskId: string, input: SubTaskInput) {
     return request<{ subtask: SubTask }>(
       `/api/v1/projects/${projectId}/tasks/${taskId}/subtasks`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      }
+      { method: "POST", body: JSON.stringify(input) }
     );
   },
 
@@ -182,39 +218,47 @@ export const api = {
   ) {
     return request<{ subtask: SubTask }>(
       `/api/v1/projects/${projectId}/tasks/${taskId}/subtasks/${subtaskId}`,
-      {
-        method: "PUT",
-        body: JSON.stringify(input),
-      }
+      { method: "PUT", body: JSON.stringify(input) }
     );
   },
 
   deleteSubTask(projectId: string, taskId: string, subtaskId: string) {
     return request<void>(
       `/api/v1/projects/${projectId}/tasks/${taskId}/subtasks/${subtaskId}`,
-      {
-        method: "DELETE",
-      }
+      { method: "DELETE" }
+    );
+  },
+
+  listTaskComments(projectId: string, taskId: string) {
+    return request<{ comments: TaskComment[] }>(
+      `/api/v1/projects/${projectId}/tasks/${taskId}/comments`
+    );
+  },
+
+  createTaskComment(projectId: string, taskId: string, body: string) {
+    return request<{ comment: TaskComment }>(
+      `/api/v1/projects/${projectId}/tasks/${taskId}/comments`,
+      { method: "POST", body: JSON.stringify({ body }) }
+    );
+  },
+
+  listActivities(projectId: string) {
+    return request<{ activities: ProjectActivity[] }>(
+      `/api/v1/projects/${projectId}/activities`
     );
   },
 
   createHoliday(projectId: string, input: HolidayInput) {
     return request<{ holiday: Holiday }>(
       `/api/v1/projects/${projectId}/holidays`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      }
+      { method: "POST", body: JSON.stringify(input) }
     );
   },
 
   deleteHoliday(projectId: string, holidayId: string) {
-    return request<void>(
-      `/api/v1/projects/${projectId}/holidays/${holidayId}`,
-      {
-        method: "DELETE",
-      }
-    );
+    return request<void>(`/api/v1/projects/${projectId}/holidays/${holidayId}`, {
+      method: "DELETE",
+    });
   },
 
   createNote(projectId: string, input: ProjectNoteInput) {
@@ -227,10 +271,7 @@ export const api = {
   updateNote(projectId: string, noteId: string, input: ProjectNoteInput) {
     return request<{ note: ProjectNote }>(
       `/api/v1/projects/${projectId}/notes/${noteId}`,
-      {
-        method: "PUT",
-        body: JSON.stringify(input),
-      }
+      { method: "PUT", body: JSON.stringify(input) }
     );
   },
 
@@ -240,15 +281,19 @@ export const api = {
     });
   },
 
-  getProjectDailyReport(projectId: string, date: string) {
-    return request<{ report: DailyReport }>(
-      `/api/v1/projects/${projectId}/report?date=${encodeURIComponent(date)}`
+  getProjectDailyReport(projectId: string, date: string, assigneeId?: string) {
+    const q = new URLSearchParams({ date });
+    if (assigneeId) q.set("assignee_id", assigneeId);
+    return request<{ report: DailyReport; members: ProjectMember[] }>(
+      `/api/v1/projects/${projectId}/report?${q.toString()}`
     );
   },
 
-  getGlobalDailyReport(date: string) {
-    return request<{ report: DailyReport }>(
-      `/api/v1/report/daily?date=${encodeURIComponent(date)}`
+  getGlobalDailyReport(date: string, assigneeId?: string) {
+    const q = new URLSearchParams({ date });
+    if (assigneeId) q.set("assignee_id", assigneeId);
+    return request<{ report: DailyReport; members: ProjectMember[] }>(
+      `/api/v1/report/daily?${q.toString()}`
     );
   },
 };

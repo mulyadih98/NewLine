@@ -8,15 +8,16 @@ import (
 )
 
 type DailyReportItem struct {
-	ProjectID   string  `json:"project_id"`
-	ProjectName string  `json:"project_name"`
-	ParentTitle string  `json:"parent_title,omitempty"`
-	Title       string  `json:"title"`
-	Progress    int     `json:"progress"`
-	Duration    string  `json:"duration"`
-	StartDate   string  `json:"start_date"`
-	EndDate     string  `json:"end_date"`
-	IsDone      bool    `json:"is_done"`
+	ProjectID    string `json:"project_id"`
+	ProjectName  string `json:"project_name"`
+	ParentTitle  string `json:"parent_title,omitempty"`
+	Title        string `json:"title"`
+	AssigneeName string `json:"assignee_name,omitempty"`
+	Progress     int    `json:"progress"`
+	Duration     string `json:"duration"`
+	StartDate    string `json:"start_date"`
+	EndDate      string `json:"end_date"`
+	IsDone       bool   `json:"is_done"`
 }
 
 type DailyReportNote struct {
@@ -67,10 +68,22 @@ func isDateInRangeOrUpdated(dateStr, startStr, endStr string, updatedAt time.Tim
 }
 
 // BuildDailyReport compiles completed items, in-progress/scheduled items, and ad-hoc notes
-// for the given YYYY-MM-DD date across one or more projects.
-func BuildDailyReport(dateStr, scopeName string, inputs []ProjectReportInput) (DailyReport, error) {
+// for the given YYYY-MM-DD date across one or more projects. Optional assigneeID filters items to one member.
+func BuildDailyReport(dateStr, scopeName string, inputs []ProjectReportInput, assigneeID ...string) (DailyReport, error) {
 	if _, err := time.Parse(DateLayout, dateStr); err != nil {
 		return DailyReport{}, ErrInvalidDateFormat
+	}
+
+	filterUserID := ""
+	if len(assigneeID) > 0 {
+		filterUserID = strings.TrimSpace(assigneeID[0])
+	}
+
+	matchesAssignee := func(id *string) bool {
+		if filterUserID == "" {
+			return true
+		}
+		return id != nil && *id == filterUserID
 	}
 
 	sorted := make([]ProjectReportInput, len(inputs))
@@ -92,6 +105,15 @@ func BuildDailyReport(dateStr, scopeName string, inputs []ProjectReportInput) (D
 		for _, t := range inp.Tasks {
 			if len(t.SubTasks) > 0 {
 				for _, st := range t.SubTasks {
+					effectiveAssignee := st.AssigneeID
+					effectiveName := st.AssigneeName
+					if effectiveAssignee == nil {
+						effectiveAssignee = t.AssigneeID
+						effectiveName = t.AssigneeName
+					}
+					if !matchesAssignee(effectiveAssignee) {
+						continue
+					}
 					stStart := st.StartDate
 					stEnd := st.EndDate
 					if stStart == "" {
@@ -109,15 +131,16 @@ func BuildDailyReport(dateStr, scopeName string, inputs []ProjectReportInput) (D
 						prog = 100
 					}
 					item := DailyReportItem{
-						ProjectID:   p.ID,
-						ProjectName: p.Name,
-						ParentTitle: t.Title,
-						Title:       st.Title,
-						Progress:    prog,
-						Duration:    formatDurationShort(st.EstimateValue, st.EstimateUnit),
-						StartDate:   stStart,
-						EndDate:     stEnd,
-						IsDone:      done,
+						ProjectID:    p.ID,
+						ProjectName:  p.Name,
+						ParentTitle:  t.Title,
+						Title:        st.Title,
+						AssigneeName: effectiveName,
+						Progress:     prog,
+						Duration:     formatDurationShort(st.EstimateValue, st.EstimateUnit),
+						StartDate:    stStart,
+						EndDate:      stEnd,
+						IsDone:       done,
 					}
 					if done {
 						report.Completed = append(report.Completed, item)
@@ -126,6 +149,9 @@ func BuildDailyReport(dateStr, scopeName string, inputs []ProjectReportInput) (D
 					}
 				}
 			} else {
+				if !matchesAssignee(t.AssigneeID) {
+					continue
+				}
 				if !isDateInRangeOrUpdated(dateStr, t.StartDate, t.EndDate, t.UpdatedAt) {
 					continue
 				}
@@ -135,14 +161,15 @@ func BuildDailyReport(dateStr, scopeName string, inputs []ProjectReportInput) (D
 					prog = 100
 				}
 				item := DailyReportItem{
-					ProjectID:   p.ID,
-					ProjectName: p.Name,
-					Title:       t.Title,
-					Progress:    prog,
-					Duration:    formatDurationShort(t.EstimateValue, t.EstimateUnit),
-					StartDate:   t.StartDate,
-					EndDate:     t.EndDate,
-					IsDone:      done,
+					ProjectID:    p.ID,
+					ProjectName:  p.Name,
+					Title:        t.Title,
+					AssigneeName: t.AssigneeName,
+					Progress:     prog,
+					Duration:     formatDurationShort(t.EstimateValue, t.EstimateUnit),
+					StartDate:    t.StartDate,
+					EndDate:      t.EndDate,
+					IsDone:       done,
 				}
 				if done {
 					report.Completed = append(report.Completed, item)

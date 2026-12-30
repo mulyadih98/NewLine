@@ -19,8 +19,11 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("record not found")
-	ErrEmailConflict = errors.New("email already registered")
+	ErrNotFound          = errors.New("record not found")
+	ErrEmailConflict     = errors.New("email already registered")
+	ErrForbidden         = errors.New("forbidden")
+	ErrCannotRemoveOwner = errors.New("cannot remove project owner")
+	ErrLastKanbanColumn  = errors.New("project must keep at least one column")
 )
 
 type Store interface {
@@ -28,11 +31,21 @@ type Store interface {
 	GetUserByEmail(ctx context.Context, email string) (domain.User, error)
 	GetUserByID(ctx context.Context, id string) (domain.User, error)
 
-	ListProjects(ctx context.Context) ([]domain.Project, error)
+	ListProjectsForUser(ctx context.Context, userID string) ([]domain.Project, error)
+	IsProjectMember(ctx context.Context, projectID, userID string) (bool, domain.MemberRole, error)
 	GetProject(ctx context.Context, id string) (domain.Project, error)
 	CreateProject(ctx context.Context, ownerID string, in domain.ProjectInput) (domain.Project, error)
 	UpdateProject(ctx context.Context, id string, in domain.ProjectInput) (domain.Project, error)
 	DeleteProject(ctx context.Context, id string) error
+
+	ListProjectMembers(ctx context.Context, projectID string) ([]domain.ProjectMember, error)
+	AddProjectMemberByEmail(ctx context.Context, projectID, email string) (domain.ProjectMember, error)
+	RemoveProjectMember(ctx context.Context, projectID, userID string) error
+
+	ListKanbanColumns(ctx context.Context, projectID string) ([]domain.KanbanColumn, error)
+	CreateKanbanColumn(ctx context.Context, projectID string, in domain.KanbanColumnInput) (domain.KanbanColumn, error)
+	UpdateKanbanColumn(ctx context.Context, projectID, columnID string, in domain.KanbanColumnInput) (domain.KanbanColumn, error)
+	DeleteKanbanColumn(ctx context.Context, projectID, columnID string) error
 
 	ListTasksByProject(ctx context.Context, projectID string) ([]domain.Task, error)
 	CreateTask(ctx context.Context, projectID string, in domain.TaskInput) (domain.Task, error)
@@ -43,6 +56,12 @@ type Store interface {
 	CreateSubTask(ctx context.Context, projectID, taskID string, in domain.SubTaskInput) (domain.SubTask, error)
 	UpdateSubTask(ctx context.Context, projectID, taskID, subtaskID string, in domain.SubTaskInput) (domain.SubTask, error)
 	DeleteSubTask(ctx context.Context, projectID, taskID, subtaskID string) error
+
+	ListTaskComments(ctx context.Context, projectID, taskID string) ([]domain.TaskComment, error)
+	CreateTaskComment(ctx context.Context, projectID, taskID, userID, body string) (domain.TaskComment, error)
+
+	ListProjectActivities(ctx context.Context, projectID string, limit int) ([]domain.ProjectActivity, error)
+	AddProjectActivity(ctx context.Context, projectID, userID, action, targetTitle, detail string) error
 
 	ListHolidays(ctx context.Context, projectID string) ([]domain.Holiday, error)
 	CreateHoliday(ctx context.Context, projectID string, in domain.HolidayInput) (domain.Holiday, error)
@@ -166,12 +185,14 @@ func (s *PostgresStore) GetUserByID(ctx context.Context, id string) (domain.User
 	return u, err
 }
 
-func (s *PostgresStore) ListProjects(ctx context.Context) ([]domain.Project, error) {
+func (s *PostgresStore) ListProjectsForUser(ctx context.Context, userID string) ([]domain.Project, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, description, owner_id, created_at, updated_at
-		FROM projects
-		ORDER BY created_at DESC
-	`)
+		SELECT p.id, p.name, p.description, p.owner_id, p.created_at, p.updated_at
+		FROM projects p
+		JOIN project_members pm ON pm.project_id = p.id
+		WHERE pm.user_id = $1
+		ORDER BY p.created_at DESC
+	`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +209,20 @@ func (s *PostgresStore) ListProjects(ctx context.Context) ([]domain.Project, err
 	return projects, rows.Err()
 }
 
+func (s *PostgresStore) IsProjectMember(ctx context.Context, projectID, userID string) (bool, domain.MemberRole, error) {
+	var role string
+	err := s.pool.QueryRow(ctx, `
+		SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2
+	`, projectID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	return true, domain.MemberRole(role), nil
+}
+
 func (s *PostgresStore) GetProject(ctx context.Context, id string) (domain.Project, error) {
 	var p domain.Project
 	err := s.pool.QueryRow(ctx, `
@@ -202,16 +237,54 @@ func (s *PostgresStore) GetProject(ctx context.Context, id string) (domain.Proje
 }
 
 func (s *PostgresStore) CreateProject(ctx context.Context, ownerID string, in domain.ProjectInput) (domain.Project, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return domain.Project{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	id := uuid.NewString()
 	var p domain.Project
-	err := s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO projects (id, name, description, owner_id)
 		VALUES ($1, $2, $3, $4)
 		RETURNING id, name, description, owner_id, created_at, updated_at
 	`, id, strings.TrimSpace(in.Name), strings.TrimSpace(in.Description), ownerID).Scan(
 		&p.ID, &p.Name, &p.Description, &p.OwnerID, &p.CreatedAt, &p.UpdatedAt,
 	)
-	return p, err
+	if err != nil {
+		return domain.Project{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'owner')
+	`, p.ID, ownerID); err != nil {
+		return domain.Project{}, err
+	}
+
+	defaults := []struct {
+		key    string
+		name   string
+		order  int
+		isDone bool
+	}{
+		{"todo", "Todo", 0, false},
+		{"in_progress", "In Progress", 1, false},
+		{"done", "Done", 2, true},
+	}
+	for _, col := range defaults {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO kanban_columns (id, project_id, column_key, name, sort_order, is_done)
+			VALUES ($1, $2, $3, $4, $5, $6)
+		`, uuid.NewString(), p.ID, col.key, col.name, col.order, col.isDone); err != nil {
+			return domain.Project{}, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Project{}, err
+	}
+	return p, nil
 }
 
 func (s *PostgresStore) UpdateProject(ctx context.Context, id string, in domain.ProjectInput) (domain.Project, error) {
@@ -241,13 +314,185 @@ func (s *PostgresStore) DeleteProject(ctx context.Context, id string) error {
 	return nil
 }
 
+func (s *PostgresStore) ListProjectMembers(ctx context.Context, projectID string) ([]domain.ProjectMember, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT pm.project_id, pm.user_id, u.name, u.email, pm.role, pm.created_at
+		FROM project_members pm
+		JOIN users u ON u.id = pm.user_id
+		WHERE pm.project_id = $1
+		ORDER BY CASE WHEN pm.role = 'owner' THEN 0 ELSE 1 END, pm.created_at ASC
+	`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.ProjectMember, 0)
+	for rows.Next() {
+		var m domain.ProjectMember
+		if err := rows.Scan(&m.ProjectID, &m.UserID, &m.Name, &m.Email, &m.Role, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) AddProjectMemberByEmail(ctx context.Context, projectID, email string) (domain.ProjectMember, error) {
+	u, err := s.GetUserByEmail(ctx, email)
+	if err != nil {
+		return domain.ProjectMember{}, err
+	}
+
+	var m domain.ProjectMember
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO project_members (project_id, user_id, role)
+		VALUES ($1, $2, 'member')
+		ON CONFLICT (project_id, user_id) DO UPDATE SET role = project_members.role
+		RETURNING project_id, user_id, role, created_at
+	`, projectID, u.ID).Scan(&m.ProjectID, &m.UserID, &m.Role, &m.CreatedAt)
+	if err != nil {
+		return domain.ProjectMember{}, err
+	}
+	m.Name = u.Name
+	m.Email = u.Email
+	return m, nil
+}
+
+func (s *PostgresStore) RemoveProjectMember(ctx context.Context, projectID, userID string) error {
+	var role string
+	err := s.pool.QueryRow(ctx, `
+		SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2
+	`, projectID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if role == string(domain.RoleOwner) {
+		return ErrCannotRemoveOwner
+	}
+	_, err = s.pool.Exec(ctx, `DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`, projectID, userID)
+	return err
+}
+
+func (s *PostgresStore) ListKanbanColumns(ctx context.Context, projectID string) ([]domain.KanbanColumn, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, project_id, column_key, name, sort_order, is_done, created_at
+		FROM kanban_columns
+		WHERE project_id = $1
+		ORDER BY sort_order ASC, created_at ASC
+	`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	cols := make([]domain.KanbanColumn, 0)
+	for rows.Next() {
+		var c domain.KanbanColumn
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.ColumnKey, &c.Name, &c.SortOrder, &c.IsDone, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		cols = append(cols, c)
+	}
+	return cols, rows.Err()
+}
+
+func (s *PostgresStore) CreateKanbanColumn(ctx context.Context, projectID string, in domain.KanbanColumnInput) (domain.KanbanColumn, error) {
+	baseKey := domain.SlugifyColumnKey(in.Name)
+	key := baseKey
+
+	// Ensure unique key within project
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM kanban_columns WHERE project_id = $1 AND column_key = $2)`, projectID, key).Scan(&exists); err != nil {
+		return domain.KanbanColumn{}, err
+	}
+	if exists {
+		key = fmt.Sprintf("%s_%s", baseKey, uuid.NewString()[:4])
+	}
+
+	sortOrder := 0
+	if in.SortOrder != nil {
+		sortOrder = *in.SortOrder
+	} else {
+		_ = s.pool.QueryRow(ctx, `SELECT COALESCE(MAX(sort_order), -1) + 1 FROM kanban_columns WHERE project_id = $1`, projectID).Scan(&sortOrder)
+	}
+
+	id := uuid.NewString()
+	var c domain.KanbanColumn
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO kanban_columns (id, project_id, column_key, name, sort_order, is_done)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id, project_id, column_key, name, sort_order, is_done, created_at
+	`, id, projectID, key, strings.TrimSpace(in.Name), sortOrder, in.IsDone).Scan(
+		&c.ID, &c.ProjectID, &c.ColumnKey, &c.Name, &c.SortOrder, &c.IsDone, &c.CreatedAt,
+	)
+	return c, err
+}
+
+func (s *PostgresStore) UpdateKanbanColumn(ctx context.Context, projectID, columnID string, in domain.KanbanColumnInput) (domain.KanbanColumn, error) {
+	var c domain.KanbanColumn
+	err := s.pool.QueryRow(ctx, `
+		UPDATE kanban_columns
+		SET name = $3, is_done = $4, sort_order = COALESCE($5, sort_order)
+		WHERE id = $1 AND project_id = $2
+		RETURNING id, project_id, column_key, name, sort_order, is_done, created_at
+	`, columnID, projectID, strings.TrimSpace(in.Name), in.IsDone, in.SortOrder).Scan(
+		&c.ID, &c.ProjectID, &c.ColumnKey, &c.Name, &c.SortOrder, &c.IsDone, &c.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.KanbanColumn{}, ErrNotFound
+	}
+	return c, err
+}
+
+func (s *PostgresStore) DeleteKanbanColumn(ctx context.Context, projectID, columnID string) error {
+	cols, err := s.ListKanbanColumns(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	if len(cols) <= 1 {
+		return ErrLastKanbanColumn
+	}
+
+	var targetKey, fallbackKey string
+	for _, c := range cols {
+		if c.ID == columnID {
+			targetKey = c.ColumnKey
+		} else if fallbackKey == "" {
+			fallbackKey = c.ColumnKey
+		}
+	}
+	if targetKey == "" {
+		return ErrNotFound
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `UPDATE tasks SET status = $3, updated_at = NOW() WHERE project_id = $1 AND status = $2`, projectID, targetKey, fallbackKey); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM kanban_columns WHERE id = $1 AND project_id = $2`, columnID, projectID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *PostgresStore) ListTasksByProject(ctx context.Context, projectID string) ([]domain.Task, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, project_id, assignee_id, title, description, estimate_value, estimate_unit,
-		       start_date, end_date, status, progress, created_at, updated_at
-		FROM tasks
-		WHERE project_id = $1
-		ORDER BY start_date ASC, end_date ASC, created_at ASC
+		SELECT t.id, t.project_id, t.assignee_id, COALESCE(u.name, ''), t.title, t.description,
+		       t.estimate_value, t.estimate_unit, t.start_date, t.end_date,
+		       t.status, t.progress, t.created_at, t.updated_at
+		FROM tasks t
+		LEFT JOIN users u ON u.id = t.assignee_id
+		WHERE t.project_id = $1
+		ORDER BY t.start_date ASC, t.end_date ASC, t.created_at ASC
 	`, projectID)
 	if err != nil {
 		return nil, err
@@ -260,7 +505,7 @@ func (s *PostgresStore) ListTasksByProject(ctx context.Context, projectID string
 		var t domain.Task
 		var startDate, endDate time.Time
 		if err := rows.Scan(
-			&t.ID, &t.ProjectID, &t.AssigneeID, &t.Title, &t.Description,
+			&t.ID, &t.ProjectID, &t.AssigneeID, &t.AssigneeName, &t.Title, &t.Description,
 			&t.EstimateValue, &t.EstimateUnit, &startDate, &endDate,
 			&t.Status, &t.Progress, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
@@ -281,11 +526,12 @@ func (s *PostgresStore) ListTasksByProject(ctx context.Context, projectID string
 	}
 
 	stRows, err := s.pool.Query(ctx, `
-		SELECT st.id, st.task_id, st.title, st.is_done, st.progress,
+		SELECT st.id, st.task_id, st.assignee_id, COALESCE(u.name, ''), st.title, st.is_done, st.progress,
 		       st.estimate_value, st.estimate_unit, st.start_date, st.end_date,
 		       st.sort_order, st.created_at, st.updated_at
 		FROM subtasks st
 		JOIN tasks t ON t.id = st.task_id
+		LEFT JOIN users u ON u.id = st.assignee_id
 		WHERE t.project_id = $1
 		ORDER BY st.sort_order ASC, st.created_at ASC
 	`, projectID)
@@ -298,7 +544,7 @@ func (s *PostgresStore) ListTasksByProject(ctx context.Context, projectID string
 		var st domain.SubTask
 		var startDate, endDate *time.Time
 		if err := stRows.Scan(
-			&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.Progress,
+			&st.ID, &st.TaskID, &st.AssigneeID, &st.AssigneeName, &st.Title, &st.IsDone, &st.Progress,
 			&st.EstimateValue, &st.EstimateUnit, &startDate, &endDate,
 			&st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
 		); err != nil {
@@ -331,6 +577,14 @@ func resolveTaskProgress(status domain.TaskStatus, inProgress *int) int {
 	return 0
 }
 
+func cleanNullableUUID(id *string) *string {
+	if id == nil || strings.TrimSpace(*id) == "" {
+		return nil
+	}
+	v := strings.TrimSpace(*id)
+	return &v
+}
+
 func (s *PostgresStore) CreateTask(ctx context.Context, projectID string, in domain.TaskInput) (domain.Task, error) {
 	id := uuid.NewString()
 	status := in.Status
@@ -338,6 +592,7 @@ func (s *PostgresStore) CreateTask(ctx context.Context, projectID string, in dom
 		status = domain.StatusTodo
 	}
 	progress := resolveTaskProgress(status, in.Progress)
+	assigneeID := cleanNullableUUID(in.AssigneeID)
 
 	var t domain.Task
 	var startDate, endDate time.Time
@@ -346,7 +601,7 @@ func (s *PostgresStore) CreateTask(ctx context.Context, projectID string, in dom
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10, $11)
 		RETURNING id, project_id, assignee_id, title, description, estimate_value, estimate_unit,
 		          start_date, end_date, status, progress, created_at, updated_at
-	`, id, projectID, in.AssigneeID, strings.TrimSpace(in.Title), strings.TrimSpace(in.Description),
+	`, id, projectID, assigneeID, strings.TrimSpace(in.Title), strings.TrimSpace(in.Description),
 		in.EstimateValue, string(in.EstimateUnit), in.StartDate, in.EndDate, string(status), progress,
 	).Scan(
 		&t.ID, &t.ProjectID, &t.AssigneeID, &t.Title, &t.Description,
@@ -367,6 +622,7 @@ func (s *PostgresStore) UpdateTask(ctx context.Context, projectID, taskID string
 		status = domain.StatusTodo
 	}
 	progress := resolveTaskProgress(status, in.Progress)
+	assigneeID := cleanNullableUUID(in.AssigneeID)
 
 	var t domain.Task
 	var startDate, endDate time.Time
@@ -379,7 +635,7 @@ func (s *PostgresStore) UpdateTask(ctx context.Context, projectID, taskID string
 		WHERE id = $1 AND project_id = $2
 		RETURNING id, project_id, assignee_id, title, description, estimate_value, estimate_unit,
 		          start_date, end_date, status, progress, created_at, updated_at
-	`, taskID, projectID, in.AssigneeID, strings.TrimSpace(in.Title), strings.TrimSpace(in.Description),
+	`, taskID, projectID, assigneeID, strings.TrimSpace(in.Title), strings.TrimSpace(in.Description),
 		in.EstimateValue, string(in.EstimateUnit), in.StartDate, in.EndDate, string(status), progress,
 	).Scan(
 		&t.ID, &t.ProjectID, &t.AssigneeID, &t.Title, &t.Description,
@@ -454,11 +710,12 @@ func (s *PostgresStore) ListSubTasks(ctx context.Context, projectID, taskID stri
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, task_id, title, is_done, progress, estimate_value, estimate_unit,
-		       start_date, end_date, sort_order, created_at, updated_at
-		FROM subtasks
-		WHERE task_id = $1
-		ORDER BY sort_order ASC, created_at ASC
+		SELECT st.id, st.task_id, st.assignee_id, COALESCE(u.name, ''), st.title, st.is_done, st.progress,
+		       st.estimate_value, st.estimate_unit, st.start_date, st.end_date, st.sort_order, st.created_at, st.updated_at
+		FROM subtasks st
+		LEFT JOIN users u ON u.id = st.assignee_id
+		WHERE st.task_id = $1
+		ORDER BY st.sort_order ASC, st.created_at ASC
 	`, taskID)
 	if err != nil {
 		return nil, err
@@ -470,7 +727,7 @@ func (s *PostgresStore) ListSubTasks(ctx context.Context, projectID, taskID stri
 		var st domain.SubTask
 		var startDate, endDate *time.Time
 		if err := rows.Scan(
-			&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.Progress,
+			&st.ID, &st.TaskID, &st.AssigneeID, &st.AssigneeName, &st.Title, &st.IsDone, &st.Progress,
 			&st.EstimateValue, &st.EstimateUnit, &startDate, &endDate,
 			&st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
 		); err != nil {
@@ -497,15 +754,16 @@ func (s *PostgresStore) CreateSubTask(ctx context.Context, projectID, taskID str
 	}
 
 	estVal, estUnit, startPtr, endPtr, progress, isDone := normalizeSubTaskFields(in)
+	assigneeID := cleanNullableUUID(in.AssigneeID)
 	id := uuid.NewString()
 	var st domain.SubTask
 	var startDate, endDate *time.Time
 	err = s.pool.QueryRow(ctx, `
-		INSERT INTO subtasks (id, task_id, title, is_done, progress, estimate_value, estimate_unit, start_date, end_date, sort_order)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10)
-		RETURNING id, task_id, title, is_done, progress, estimate_value, estimate_unit, start_date, end_date, sort_order, created_at, updated_at
-	`, id, taskID, strings.TrimSpace(in.Title), isDone, progress, estVal, string(estUnit), startPtr, endPtr, in.SortOrder).Scan(
-		&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.Progress,
+		INSERT INTO subtasks (id, task_id, assignee_id, title, is_done, progress, estimate_value, estimate_unit, start_date, end_date, sort_order)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10::date, $11)
+		RETURNING id, task_id, assignee_id, title, is_done, progress, estimate_value, estimate_unit, start_date, end_date, sort_order, created_at, updated_at
+	`, id, taskID, assigneeID, strings.TrimSpace(in.Title), isDone, progress, estVal, string(estUnit), startPtr, endPtr, in.SortOrder).Scan(
+		&st.ID, &st.TaskID, &st.AssigneeID, &st.Title, &st.IsDone, &st.Progress,
 		&st.EstimateValue, &st.EstimateUnit, &startDate, &endDate,
 		&st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
 	)
@@ -531,18 +789,19 @@ func (s *PostgresStore) UpdateSubTask(ctx context.Context, projectID, taskID, su
 	}
 
 	estVal, estUnit, startPtr, endPtr, progress, isDone := normalizeSubTaskFields(in)
+	assigneeID := cleanNullableUUID(in.AssigneeID)
 	var st domain.SubTask
 	var startDate, endDate *time.Time
 	err = s.pool.QueryRow(ctx, `
 		UPDATE subtasks
-		SET title = $3, is_done = $4, progress = $5,
-		    estimate_value = $6, estimate_unit = $7,
-		    start_date = $8::date, end_date = $9::date,
-		    sort_order = $10, updated_at = NOW()
+		SET assignee_id = $3, title = $4, is_done = $5, progress = $6,
+		    estimate_value = $7, estimate_unit = $8,
+		    start_date = $9::date, end_date = $10::date,
+		    sort_order = $11, updated_at = NOW()
 		WHERE id = $1 AND task_id = $2
-		RETURNING id, task_id, title, is_done, progress, estimate_value, estimate_unit, start_date, end_date, sort_order, created_at, updated_at
-	`, subtaskID, taskID, strings.TrimSpace(in.Title), isDone, progress, estVal, string(estUnit), startPtr, endPtr, in.SortOrder).Scan(
-		&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.Progress,
+		RETURNING id, task_id, assignee_id, title, is_done, progress, estimate_value, estimate_unit, start_date, end_date, sort_order, created_at, updated_at
+	`, subtaskID, taskID, assigneeID, strings.TrimSpace(in.Title), isDone, progress, estVal, string(estUnit), startPtr, endPtr, in.SortOrder).Scan(
+		&st.ID, &st.TaskID, &st.AssigneeID, &st.Title, &st.IsDone, &st.Progress,
 		&st.EstimateValue, &st.EstimateUnit, &startDate, &endDate,
 		&st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
 	)
@@ -578,6 +837,105 @@ func (s *PostgresStore) DeleteSubTask(ctx context.Context, projectID, taskID, su
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *PostgresStore) ListTaskComments(ctx context.Context, projectID, taskID string) ([]domain.TaskComment, error) {
+	ok, err := s.taskBelongsToProject(ctx, projectID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrNotFound
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT c.id, c.task_id, c.user_id, u.name, c.body, c.created_at
+		FROM task_comments c
+		JOIN users u ON u.id = c.user_id
+		WHERE c.task_id = $1
+		ORDER BY c.created_at ASC
+	`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.TaskComment, 0)
+	for rows.Next() {
+		var c domain.TaskComment
+		if err := rows.Scan(&c.ID, &c.TaskID, &c.UserID, &c.UserName, &c.Body, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) CreateTaskComment(ctx context.Context, projectID, taskID, userID, body string) (domain.TaskComment, error) {
+	ok, err := s.taskBelongsToProject(ctx, projectID, taskID)
+	if err != nil {
+		return domain.TaskComment{}, err
+	}
+	if !ok {
+		return domain.TaskComment{}, ErrNotFound
+	}
+
+	id := uuid.NewString()
+	var c domain.TaskComment
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO task_comments (id, task_id, user_id, body)
+		VALUES ($1, $2, $3, $4)
+		RETURNING id, task_id, user_id, body, created_at
+	`, id, taskID, userID, strings.TrimSpace(body)).Scan(
+		&c.ID, &c.TaskID, &c.UserID, &c.Body, &c.CreatedAt,
+	)
+	if err != nil {
+		return domain.TaskComment{}, err
+	}
+	if u, err := s.GetUserByID(ctx, userID); err == nil {
+		c.UserName = u.Name
+	}
+	return c, nil
+}
+
+func (s *PostgresStore) ListProjectActivities(ctx context.Context, projectID string, limit int) ([]domain.ProjectActivity, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT a.id, a.project_id, a.user_id, COALESCE(u.name, 'System'), a.action, a.target_title, a.detail, a.created_at
+		FROM project_activities a
+		LEFT JOIN users u ON u.id = a.user_id
+		WHERE a.project_id = $1
+		ORDER BY a.created_at DESC
+		LIMIT $2
+	`, projectID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.ProjectActivity, 0)
+	for rows.Next() {
+		var a domain.ProjectActivity
+		if err := rows.Scan(&a.ID, &a.ProjectID, &a.UserID, &a.UserName, &a.Action, &a.TargetTitle, &a.Detail, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) AddProjectActivity(ctx context.Context, projectID, userID, action, targetTitle, detail string) error {
+	var uid *string
+	if strings.TrimSpace(userID) != "" {
+		uid = &userID
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO project_activities (id, project_id, user_id, action, target_title, detail)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`, uuid.NewString(), projectID, uid, action, targetTitle, detail)
+	return err
 }
 
 func (s *PostgresStore) ListHolidays(ctx context.Context, projectID string) ([]domain.Holiday, error) {

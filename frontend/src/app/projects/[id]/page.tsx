@@ -5,17 +5,23 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   ArrowLeft,
   CalendarOff,
   CalendarRange,
   FileText,
+  Kanban,
   ListTree,
   Plus,
   StickyNote,
+  Users,
 } from "lucide-react";
+import { ActivityLogView } from "@/components/activity-log-view";
 import { AdhocNotesView } from "@/components/adhoc-notes-view";
 import { DailyReportView } from "@/components/daily-report-view";
 import { HolidaysPanel } from "@/components/holidays-panel";
+import { KanbanBoard } from "@/components/kanban-board";
+import { MembersPanel } from "@/components/members-panel";
 import { SubTaskFormModal } from "@/components/subtask-form-modal";
 import { TaskFormModal } from "@/components/task-form-modal";
 import { TimelineView } from "@/components/timeline-view";
@@ -24,6 +30,8 @@ import { WBSTable } from "@/components/wbs-table";
 import { api, ApiError, getToken } from "@/lib/api";
 import type {
   HolidayInput,
+  KanbanColumn,
+  KanbanColumnInput,
   ProjectNoteInput,
   SubTask,
   SubTaskInput,
@@ -31,16 +39,17 @@ import type {
   TaskInput,
 } from "@/lib/types";
 
+type ProjectTab = "wbs" | "board" | "timeline" | "notes" | "report" | "activity";
+
 export default function ProjectDetailPage() {
   const params = useParams<{ id: string }>();
   const projectId = params.id;
   const router = useRouter();
   const queryClient = useQueryClient();
 
-  const [tab, setTab] = useState<"wbs" | "timeline" | "notes" | "report">(
-    "wbs"
-  );
+  const [tab, setTab] = useState<ProjectTab>("wbs");
   const [showHolidays, setShowHolidays] = useState(false);
+  const [showMembers, setShowMembers] = useState(false);
 
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
@@ -52,6 +61,7 @@ export default function ProjectDetailPage() {
   } | null>(null);
   const [subTaskError, setSubTaskError] = useState<string | null>(null);
   const [holidayError, setHolidayError] = useState<string | null>(null);
+  const [memberError, setMemberError] = useState<string | null>(null);
   const [noteError, setNoteError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -81,8 +91,10 @@ export default function ProjectDetailPage() {
     }
   }, [detailQuery.error, router]);
 
-  const refreshProject = () =>
+  const refreshProject = () => {
     queryClient.invalidateQueries({ queryKey: ["project", projectId] });
+    queryClient.invalidateQueries({ queryKey: ["activities", projectId] });
+  };
 
   const createTaskMutation = useMutation({
     mutationFn: (input: TaskInput) => api.createTask(projectId, input),
@@ -212,6 +224,43 @@ export default function ProjectDetailPage() {
     },
   });
 
+  const inviteMemberMutation = useMutation({
+    mutationFn: (email: string) => api.addMember(projectId, email),
+    onSuccess: () => {
+      setMemberError(null);
+      refreshProject();
+    },
+    onError: (err) => {
+      setMemberError(
+        err instanceof ApiError ? err.message : "Failed to invite member"
+      );
+    },
+  });
+
+  const removeMemberMutation = useMutation({
+    mutationFn: (userId: string) => api.removeMember(projectId, userId),
+    onSuccess: () => {
+      setMemberError(null);
+      refreshProject();
+    },
+    onError: (err) => {
+      setMemberError(
+        err instanceof ApiError ? err.message : "Failed to remove member"
+      );
+    },
+  });
+
+  const createColumnMutation = useMutation({
+    mutationFn: (input: KanbanColumnInput) =>
+      api.createColumn(projectId, input),
+    onSuccess: refreshProject,
+  });
+
+  const deleteColumnMutation = useMutation({
+    mutationFn: (columnId: string) => api.deleteColumn(projectId, columnId),
+    onSuccess: refreshProject,
+  });
+
   const createNoteMutation = useMutation({
     mutationFn: (input: ProjectNoteInput) => api.createNote(projectId, input),
     onSuccess: () => {
@@ -277,6 +326,28 @@ export default function ProjectDetailPage() {
     }
   }
 
+  function handleMoveTask(task: Task, targetCol: KanbanColumn) {
+    const nextProgress = targetCol.is_done
+      ? 100
+      : targetCol.column_key === "todo"
+        ? 0
+        : task.progress;
+    updateTaskMutation.mutate({
+      taskId: task.id,
+      input: {
+        title: task.title,
+        description: task.description,
+        estimate_value: task.estimate_value,
+        estimate_unit: task.estimate_unit,
+        start_date: task.start_date,
+        end_date: task.end_date,
+        status: targetCol.column_key,
+        progress: nextProgress,
+        assignee_id: task.assignee_id ?? null,
+      },
+    });
+  }
+
   function handleToggleSubTaskDone(task: Task, st: SubTask) {
     const nextDone = !(st.is_done || st.progress >= 100);
     updateSubTaskMutation.mutate({
@@ -291,14 +362,18 @@ export default function ProjectDetailPage() {
         start_date: st.start_date || task.start_date,
         end_date: st.end_date || task.end_date,
         sort_order: st.sort_order,
+        assignee_id: st.assignee_id ?? null,
       },
     });
   }
 
   const project = detailQuery.data?.project;
+  const role = detailQuery.data?.role ?? "member";
   const tasks = detailQuery.data?.tasks ?? [];
   const holidays = detailQuery.data?.holidays ?? [];
   const notes = detailQuery.data?.notes ?? [];
+  const members = detailQuery.data?.members ?? [];
+  const columns = detailQuery.data?.columns ?? [];
   const openNotesCount = notes.filter((n) => !n.is_resolved).length;
   const timeline = detailQuery.data?.timeline ?? {
     start_date: "",
@@ -338,11 +413,11 @@ export default function ProjectDetailPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex border border-border bg-surface">
+            <div className="inline-flex flex-wrap border border-border bg-surface">
               <button
                 type="button"
                 onClick={() => setTab("wbs")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium ${
                   tab === "wbs"
                     ? "bg-surface-muted text-ink"
                     : "text-ink-muted hover:text-ink"
@@ -353,8 +428,20 @@ export default function ProjectDetailPage() {
               </button>
               <button
                 type="button"
+                onClick={() => setTab("board")}
+                className={`inline-flex items-center gap-1.5 border-l border-border px-2.5 py-1.5 text-xs font-medium ${
+                  tab === "board"
+                    ? "bg-surface-muted text-ink"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                <Kanban className="h-3.5 w-3.5" />
+                Board
+              </button>
+              <button
+                type="button"
                 onClick={() => setTab("timeline")}
-                className={`inline-flex items-center gap-1.5 border-l border-border px-3 py-1.5 text-xs font-medium ${
+                className={`inline-flex items-center gap-1.5 border-l border-border px-2.5 py-1.5 text-xs font-medium ${
                   tab === "timeline"
                     ? "bg-surface-muted text-ink"
                     : "text-ink-muted hover:text-ink"
@@ -366,7 +453,7 @@ export default function ProjectDetailPage() {
               <button
                 type="button"
                 onClick={() => setTab("notes")}
-                className={`inline-flex items-center gap-1.5 border-l border-border px-3 py-1.5 text-xs font-medium ${
+                className={`inline-flex items-center gap-1.5 border-l border-border px-2.5 py-1.5 text-xs font-medium ${
                   tab === "notes"
                     ? "bg-surface-muted text-ink"
                     : "text-ink-muted hover:text-ink"
@@ -378,7 +465,7 @@ export default function ProjectDetailPage() {
               <button
                 type="button"
                 onClick={() => setTab("report")}
-                className={`inline-flex items-center gap-1.5 border-l border-border px-3 py-1.5 text-xs font-medium ${
+                className={`inline-flex items-center gap-1.5 border-l border-border px-2.5 py-1.5 text-xs font-medium ${
                   tab === "report"
                     ? "bg-surface-muted text-ink"
                     : "text-ink-muted hover:text-ink"
@@ -387,12 +474,37 @@ export default function ProjectDetailPage() {
                 <FileText className="h-3.5 w-3.5" />
                 Report
               </button>
+              <button
+                type="button"
+                onClick={() => setTab("activity")}
+                className={`inline-flex items-center gap-1.5 border-l border-border px-2.5 py-1.5 text-xs font-medium ${
+                  tab === "activity"
+                    ? "bg-surface-muted text-ink"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                <Activity className="h-3.5 w-3.5" />
+                Activity
+              </button>
             </div>
 
             <button
               type="button"
+              onClick={() => setShowMembers((v) => !v)}
+              className={`inline-flex items-center gap-1.5 border border-border px-2.5 py-1.5 text-xs font-medium ${
+                showMembers
+                  ? "bg-surface-muted text-ink"
+                  : "bg-surface text-ink-secondary hover:bg-surface-muted"
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              Members ({members.length})
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowHolidays((v) => !v)}
-              className={`inline-flex items-center gap-1.5 border border-border px-3 py-1.5 text-xs font-medium ${
+              className={`inline-flex items-center gap-1.5 border border-border px-2.5 py-1.5 text-xs font-medium ${
                 showHolidays
                   ? "bg-surface-muted text-ink"
                   : "bg-surface text-ink-secondary hover:bg-surface-muted"
@@ -412,6 +524,19 @@ export default function ProjectDetailPage() {
             </button>
           </div>
         </div>
+
+        {showMembers ? (
+          <MembersPanel
+            members={members}
+            currentRole={role}
+            busy={
+              inviteMemberMutation.isPending || removeMemberMutation.isPending
+            }
+            error={memberError}
+            onInvite={(email) => inviteMemberMutation.mutate(email)}
+            onRemove={(userId) => removeMemberMutation.mutate(userId)}
+          />
+        ) : null}
 
         {showHolidays ? (
           <HolidaysPanel
@@ -450,6 +575,21 @@ export default function ProjectDetailPage() {
             }}
             onToggleSubTaskDone={handleToggleSubTaskDone}
           />
+        ) : tab === "board" ? (
+          <KanbanBoard
+            columns={columns}
+            tasks={tasks}
+            members={members}
+            busy={
+              updateTaskMutation.isPending ||
+              createColumnMutation.isPending ||
+              deleteColumnMutation.isPending
+            }
+            onMoveTask={handleMoveTask}
+            onSelectTask={openEditTask}
+            onAddColumn={(input) => createColumnMutation.mutate(input)}
+            onDeleteColumn={(colId) => deleteColumnMutation.mutate(colId)}
+          />
         ) : tab === "timeline" ? (
           <TimelineView
             tasks={tasks}
@@ -476,15 +616,20 @@ export default function ProjectDetailPage() {
             }
             onDelete={(noteId) => deleteNoteMutation.mutate(noteId)}
           />
-        ) : (
+        ) : tab === "report" ? (
           <DailyReportView projectId={projectId} />
+        ) : (
+          <ActivityLogView projectId={projectId} />
         )}
       </main>
 
       {taskModalOpen ? (
         <TaskFormModal
+          projectId={projectId}
           initial={editingTask}
           holidays={holidays}
+          members={members}
+          columns={columns}
           submitting={
             createTaskMutation.isPending ||
             updateTaskMutation.isPending ||
@@ -511,6 +656,7 @@ export default function ProjectDetailPage() {
           parentStartDate={subTaskTarget.parent.start_date}
           initial={subTaskTarget.subtask}
           holidays={holidays}
+          members={members}
           submitting={
             createSubTaskMutation.isPending ||
             updateSubTaskMutation.isPending ||

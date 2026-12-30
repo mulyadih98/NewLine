@@ -64,7 +64,8 @@ func TestValidateTaskInput(t *testing.T) {
 		{"bad start date", func(in *TaskInput) { in.StartDate = "05-01-2026" }, ErrInvalidDateFormat},
 		{"bad end date", func(in *TaskInput) { in.EndDate = "not-a-date" }, ErrInvalidDateFormat},
 		{"end before start", func(in *TaskInput) { in.EndDate = "2026-01-04" }, ErrInvalidDateRange},
-		{"invalid status", func(in *TaskInput) { in.Status = "archived" }, ErrInvalidStatus},
+		{"custom column status valid", func(in *TaskInput) { in.Status = "qa_review" }, nil},
+		{"invalid status chars", func(in *TaskInput) { in.Status = "INVALID STATUS!" }, ErrInvalidStatus},
 	}
 
 	for _, tc := range tests {

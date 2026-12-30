@@ -39,6 +39,7 @@ type Task struct {
 	ID            string       `json:"id"`
 	ProjectID     string       `json:"project_id"`
 	AssigneeID    *string      `json:"assignee_id,omitempty"`
+	AssigneeName  string       `json:"assignee_name,omitempty"`
 	Title         string       `json:"title"`
 	Description   string       `json:"description"`
 	EstimateValue float64      `json:"estimate_value"`
@@ -57,6 +58,8 @@ type Task struct {
 type SubTask struct {
 	ID            string       `json:"id"`
 	TaskID        string       `json:"task_id"`
+	AssigneeID    *string      `json:"assignee_id,omitempty"`
+	AssigneeName  string       `json:"assignee_name,omitempty"`
 	Title         string       `json:"title"`
 	IsDone        bool         `json:"is_done"`
 	Progress      int          `json:"progress"`
@@ -78,6 +81,7 @@ type SubTaskInput struct {
 	StartDate     string       `json:"start_date"`
 	EndDate       string       `json:"end_date"`
 	SortOrder     int          `json:"sort_order"`
+	AssigneeID    *string      `json:"assignee_id,omitempty"`
 }
 
 type Holiday struct {
@@ -118,6 +122,62 @@ type ProjectNoteInput struct {
 	Title      string  `json:"title"`
 	Body       string  `json:"body"`
 	IsResolved bool    `json:"is_resolved"`
+}
+
+type MemberRole string
+
+const (
+	RoleOwner  MemberRole = "owner"
+	RoleMember MemberRole = "member"
+)
+
+type ProjectMember struct {
+	ProjectID string     `json:"project_id"`
+	UserID    string     `json:"user_id"`
+	Name      string     `json:"name"`
+	Email     string     `json:"email"`
+	Role      MemberRole `json:"role"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+type KanbanColumn struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	ColumnKey string    `json:"column_key"`
+	Name      string    `json:"name"`
+	SortOrder int       `json:"sort_order"`
+	IsDone    bool      `json:"is_done"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type KanbanColumnInput struct {
+	Name      string `json:"name"`
+	SortOrder *int   `json:"sort_order,omitempty"`
+	IsDone    bool   `json:"is_done"`
+}
+
+type TaskComment struct {
+	ID        string    `json:"id"`
+	TaskID    string    `json:"task_id"`
+	UserID    string    `json:"user_id"`
+	UserName  string    `json:"user_name"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type TaskCommentInput struct {
+	Body string `json:"body"`
+}
+
+type ProjectActivity struct {
+	ID          string    `json:"id"`
+	ProjectID   string    `json:"project_id"`
+	UserID      *string   `json:"user_id,omitempty"`
+	UserName    string    `json:"user_name"`
+	Action      string    `json:"action"`
+	TargetTitle string    `json:"target_title"`
+	Detail      string    `json:"detail"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type SubTaskProgress struct {

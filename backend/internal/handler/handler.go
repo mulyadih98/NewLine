@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -18,7 +19,10 @@ import (
 
 type ctxKey string
 
-const claimsContextKey ctxKey = "auth_claims"
+const (
+	claimsContextKey     ctxKey = "auth_claims"
+	memberRoleContextKey ctxKey = "member_role"
+)
 
 type Server struct {
 	store         repository.Store
@@ -58,34 +62,53 @@ func (s *Server) Router() http.Handler {
 			r.Use(s.authMiddleware)
 
 			r.Get("/auth/me", s.handleMe)
+			r.Get("/report/daily", s.handleGlobalDailyReport)
 
 			r.Get("/projects", s.handleListProjects)
 			r.Post("/projects", s.handleCreateProject)
-			r.Get("/projects/{projectID}", s.handleGetProject)
-			r.Put("/projects/{projectID}", s.handleUpdateProject)
-			r.Delete("/projects/{projectID}", s.handleDeleteProject)
 
-			r.Get("/projects/{projectID}/tasks", s.handleListTasks)
-			r.Post("/projects/{projectID}/tasks", s.handleCreateTask)
-			r.Put("/projects/{projectID}/tasks/{taskID}", s.handleUpdateTask)
-			r.Delete("/projects/{projectID}/tasks/{taskID}", s.handleDeleteTask)
+			r.Route("/projects/{projectID}", func(r chi.Router) {
+				r.Use(s.projectMemberMiddleware)
 
-			r.Get("/projects/{projectID}/tasks/{taskID}/subtasks", s.handleListSubTasks)
-			r.Post("/projects/{projectID}/tasks/{taskID}/subtasks", s.handleCreateSubTask)
-			r.Put("/projects/{projectID}/tasks/{taskID}/subtasks/{subtaskID}", s.handleUpdateSubTask)
-			r.Delete("/projects/{projectID}/tasks/{taskID}/subtasks/{subtaskID}", s.handleDeleteSubTask)
+				r.Get("/", s.handleGetProject)
+				r.Put("/", s.handleUpdateProject)
+				r.Delete("/", s.handleDeleteProject)
 
-			r.Get("/projects/{projectID}/holidays", s.handleListHolidays)
-			r.Post("/projects/{projectID}/holidays", s.handleCreateHoliday)
-			r.Delete("/projects/{projectID}/holidays/{holidayID}", s.handleDeleteHoliday)
+				r.Get("/members", s.handleListProjectMembers)
+				r.Post("/members", s.handleAddProjectMember)
+				r.Delete("/members/{userID}", s.handleRemoveProjectMember)
 
-			r.Get("/projects/{projectID}/notes", s.handleListProjectNotes)
-			r.Post("/projects/{projectID}/notes", s.handleCreateProjectNote)
-			r.Put("/projects/{projectID}/notes/{noteID}", s.handleUpdateProjectNote)
-			r.Delete("/projects/{projectID}/notes/{noteID}", s.handleDeleteProjectNote)
+				r.Get("/columns", s.handleListKanbanColumns)
+				r.Post("/columns", s.handleCreateKanbanColumn)
+				r.Put("/columns/{columnID}", s.handleUpdateKanbanColumn)
+				r.Delete("/columns/{columnID}", s.handleDeleteKanbanColumn)
 
-			r.Get("/projects/{projectID}/report", s.handleProjectDailyReport)
-			r.Get("/report/daily", s.handleGlobalDailyReport)
+				r.Get("/tasks", s.handleListTasks)
+				r.Post("/tasks", s.handleCreateTask)
+				r.Put("/tasks/{taskID}", s.handleUpdateTask)
+				r.Delete("/tasks/{taskID}", s.handleDeleteTask)
+
+				r.Get("/tasks/{taskID}/subtasks", s.handleListSubTasks)
+				r.Post("/tasks/{taskID}/subtasks", s.handleCreateSubTask)
+				r.Put("/tasks/{taskID}/subtasks/{subtaskID}", s.handleUpdateSubTask)
+				r.Delete("/tasks/{taskID}/subtasks/{subtaskID}", s.handleDeleteSubTask)
+
+				r.Get("/tasks/{taskID}/comments", s.handleListTaskComments)
+				r.Post("/tasks/{taskID}/comments", s.handleCreateTaskComment)
+
+				r.Get("/activities", s.handleListProjectActivities)
+
+				r.Get("/holidays", s.handleListHolidays)
+				r.Post("/holidays", s.handleCreateHoliday)
+				r.Delete("/holidays/{holidayID}", s.handleDeleteHoliday)
+
+				r.Get("/notes", s.handleListProjectNotes)
+				r.Post("/notes", s.handleCreateProjectNote)
+				r.Put("/notes/{noteID}", s.handleUpdateProjectNote)
+				r.Delete("/notes/{noteID}", s.handleDeleteProjectNote)
+
+				r.Get("/report", s.handleProjectDailyReport)
+			})
 		})
 	})
 
@@ -123,9 +146,41 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) projectMemberMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claims := getClaims(r.Context())
+		projectID := chi.URLParam(r, "projectID")
+		isMember, role, err := s.store.IsProjectMember(r.Context(), projectID, claims.UserID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to verify project membership")
+			return
+		}
+		if !isMember {
+			writeError(w, http.StatusForbidden, "you do not have access to this project")
+			return
+		}
+		ctx := context.WithValue(r.Context(), memberRoleContextKey, role)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 func getClaims(ctx context.Context) *auth.Claims {
 	claims, _ := ctx.Value(claimsContextKey).(*auth.Claims)
 	return claims
+}
+
+func getMemberRole(ctx context.Context) domain.MemberRole {
+	role, _ := ctx.Value(memberRoleContextKey).(domain.MemberRole)
+	return role
+}
+
+func (s *Server) logActivity(ctx context.Context, projectID, action, targetTitle, detail string) {
+	claims := getClaims(ctx)
+	userID := ""
+	if claims != nil {
+		userID = claims.UserID
+	}
+	_ = s.store.AddProjectActivity(ctx, projectID, userID, action, targetTitle, detail)
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
@@ -226,7 +281,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := s.store.ListProjects(r.Context())
+	claims := getClaims(r.Context())
+	projects, err := s.store.ListProjectsForUser(r.Context(), claims.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list projects")
 		return
@@ -251,6 +307,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create project")
 		return
 	}
+	s.logActivity(r.Context(), project.ID, "project_created", project.Name, "")
 	writeJSON(w, http.StatusCreated, map[string]any{"project": project})
 }
 
@@ -271,24 +328,35 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to fetch tasks")
 		return
 	}
-
 	holidays, err := s.store.ListHolidays(r.Context(), projectID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to fetch holidays")
 		return
 	}
-
 	notes, err := s.store.ListProjectNotes(r.Context(), projectID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to fetch notes")
 		return
 	}
+	members, err := s.store.ListProjectMembers(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch members")
+		return
+	}
+	columns, err := s.store.ListKanbanColumns(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch kanban columns")
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"project":  project,
+		"role":     getMemberRole(r.Context()),
 		"tasks":    tasks,
 		"holidays": holidays,
 		"notes":    notes,
+		"members":  members,
+		"columns":  columns,
 		"timeline": domain.BuildTimelineSummary(tasks),
 	})
 }
@@ -318,6 +386,10 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	if getMemberRole(r.Context()) != domain.RoleOwner {
+		writeError(w, http.StatusForbidden, "only project owner can delete this project")
+		return
+	}
 	projectID := chi.URLParam(r, "projectID")
 	err := s.store.DeleteProject(r.Context(), projectID)
 	if errors.Is(err, repository.ErrNotFound) {
@@ -331,16 +403,147 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleListProjectMembers(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "projectID")
-	if _, err := s.store.GetProject(r.Context(), projectID); errors.Is(err, repository.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "project not found")
+	members, err := s.store.ListProjectMembers(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list members")
 		return
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to fetch project")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": members})
+}
+
+func (s *Server) handleAddProjectMember(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	var body struct {
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if strings.TrimSpace(body.Email) == "" {
+		writeError(w, http.StatusBadRequest, "email is required")
 		return
 	}
 
+	member, err := s.store.AddProjectMemberByEmail(r.Context(), projectID, body.Email)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "no registered user found with that email")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to add member")
+		return
+	}
+	s.logActivity(r.Context(), projectID, "member_added", member.Name, member.Email)
+	writeJSON(w, http.StatusCreated, map[string]any{"member": member})
+}
+
+func (s *Server) handleRemoveProjectMember(w http.ResponseWriter, r *http.Request) {
+	if getMemberRole(r.Context()) != domain.RoleOwner {
+		writeError(w, http.StatusForbidden, "only project owner can remove members")
+		return
+	}
+	projectID := chi.URLParam(r, "projectID")
+	userID := chi.URLParam(r, "userID")
+
+	err := s.store.RemoveProjectMember(r.Context(), projectID, userID)
+	if errors.Is(err, repository.ErrCannotRemoveOwner) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "member not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to remove member")
+		return
+	}
+	s.logActivity(r.Context(), projectID, "member_removed", userID, "")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListKanbanColumns(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	columns, err := s.store.ListKanbanColumns(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list kanban columns")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"columns": columns})
+}
+
+func (s *Server) handleCreateKanbanColumn(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	var in domain.KanbanColumnInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if err := domain.ValidateKanbanColumnInput(in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	col, err := s.store.CreateKanbanColumn(r.Context(), projectID, in)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create column")
+		return
+	}
+	s.logActivity(r.Context(), projectID, "column_created", col.Name, col.ColumnKey)
+	writeJSON(w, http.StatusCreated, map[string]any{"column": col})
+}
+
+func (s *Server) handleUpdateKanbanColumn(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	columnID := chi.URLParam(r, "columnID")
+	var in domain.KanbanColumnInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if err := domain.ValidateKanbanColumnInput(in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	col, err := s.store.UpdateKanbanColumn(r.Context(), projectID, columnID, in)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "column not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update column")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"column": col})
+}
+
+func (s *Server) handleDeleteKanbanColumn(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	columnID := chi.URLParam(r, "columnID")
+
+	err := s.store.DeleteKanbanColumn(r.Context(), projectID, columnID)
+	if errors.Is(err, repository.ErrLastKanbanColumn) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "column not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to delete column")
+		return
+	}
+	s.logActivity(r.Context(), projectID, "column_deleted", columnID, "")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
 	tasks, err := s.store.ListTasksByProject(r.Context(), projectID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list tasks")
@@ -354,14 +557,6 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "projectID")
-	if _, err := s.store.GetProject(r.Context(), projectID); errors.Is(err, repository.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "project not found")
-		return
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to fetch project")
-		return
-	}
-
 	var in domain.TaskInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json payload")
@@ -377,6 +572,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create task")
 		return
 	}
+	s.logActivity(r.Context(), projectID, "task_created", task.Title, fmt.Sprintf("status=%s", task.Status))
 	writeJSON(w, http.StatusCreated, map[string]any{"task": task})
 }
 
@@ -403,6 +599,7 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update task")
 		return
 	}
+	s.logActivity(r.Context(), projectID, "task_updated", task.Title, fmt.Sprintf("status=%s, progress=%d%%", task.Status, task.Progress))
 	writeJSON(w, http.StatusOK, map[string]any{"task": task})
 }
 
@@ -419,6 +616,7 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete task")
 		return
 	}
+	s.logActivity(r.Context(), projectID, "task_deleted", taskID, "")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -465,6 +663,7 @@ func (s *Server) handleCreateSubTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create subtask")
 		return
 	}
+	s.logActivity(r.Context(), projectID, "subtask_created", subtask.Title, "")
 	writeJSON(w, http.StatusCreated, map[string]any{"subtask": subtask})
 }
 
@@ -492,6 +691,7 @@ func (s *Server) handleUpdateSubTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update subtask")
 		return
 	}
+	s.logActivity(r.Context(), projectID, "subtask_updated", subtask.Title, fmt.Sprintf("progress=%d%%", subtask.Progress))
 	writeJSON(w, http.StatusOK, map[string]any{"subtask": subtask})
 }
 
@@ -512,16 +712,62 @@ func (s *Server) handleDeleteSubTask(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleListHolidays(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleListTaskComments(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "projectID")
-	if _, err := s.store.GetProject(r.Context(), projectID); errors.Is(err, repository.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "project not found")
+	taskID := chi.URLParam(r, "taskID")
+
+	comments, err := s.store.ListTaskComments(r.Context(), projectID, taskID)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "task not found")
 		return
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to fetch project")
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list comments")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"comments": comments})
+}
+
+func (s *Server) handleCreateTaskComment(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	taskID := chi.URLParam(r, "taskID")
+
+	var in domain.TaskCommentInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if err := domain.ValidateCommentInput(in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
+	claims := getClaims(r.Context())
+	comment, err := s.store.CreateTaskComment(r.Context(), projectID, taskID, claims.UserID, in.Body)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "task not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create comment")
+		return
+	}
+	s.logActivity(r.Context(), projectID, "comment_added", "Task comment", comment.Body)
+	writeJSON(w, http.StatusCreated, map[string]any{"comment": comment})
+}
+
+func (s *Server) handleListProjectActivities(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	activities, err := s.store.ListProjectActivities(r.Context(), projectID, 50)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list activities")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"activities": activities})
+}
+
+func (s *Server) handleListHolidays(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
 	holidays, err := s.store.ListHolidays(r.Context(), projectID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list holidays")
@@ -532,14 +778,6 @@ func (s *Server) handleListHolidays(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateHoliday(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "projectID")
-	if _, err := s.store.GetProject(r.Context(), projectID); errors.Is(err, repository.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "project not found")
-		return
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to fetch project")
-		return
-	}
-
 	var in domain.HolidayInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json payload")
@@ -576,14 +814,6 @@ func (s *Server) handleDeleteHoliday(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListProjectNotes(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "projectID")
-	if _, err := s.store.GetProject(r.Context(), projectID); errors.Is(err, repository.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "project not found")
-		return
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to fetch project")
-		return
-	}
-
 	notes, err := s.store.ListProjectNotes(r.Context(), projectID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list notes")
@@ -594,14 +824,6 @@ func (s *Server) handleListProjectNotes(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleCreateProjectNote(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "projectID")
-	if _, err := s.store.GetProject(r.Context(), projectID); errors.Is(err, repository.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "project not found")
-		return
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to fetch project")
-		return
-	}
-
 	var in domain.ProjectNoteInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json payload")
@@ -617,6 +839,7 @@ func (s *Server) handleCreateProjectNote(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "failed to create note")
 		return
 	}
+	s.logActivity(r.Context(), projectID, "note_created", note.Title, string(note.Tag))
 	writeJSON(w, http.StatusCreated, map[string]any{"note": note})
 }
 
@@ -643,6 +866,9 @@ func (s *Server) handleUpdateProjectNote(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "failed to update note")
 		return
 	}
+	if note.IsResolved {
+		s.logActivity(r.Context(), projectID, "note_resolved", note.Title, string(note.Tag))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"note": note})
 }
 
@@ -668,6 +894,7 @@ func (s *Server) handleProjectDailyReport(w http.ResponseWriter, r *http.Request
 	if dateStr == "" {
 		dateStr = time.Now().Format(domain.DateLayout)
 	}
+	assigneeID := strings.TrimSpace(r.URL.Query().Get("assignee_id"))
 
 	project, err := s.store.GetProject(r.Context(), projectID)
 	if errors.Is(err, repository.ErrNotFound) {
@@ -689,31 +916,52 @@ func (s *Server) handleProjectDailyReport(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "failed to fetch notes")
 		return
 	}
+	members, err := s.store.ListProjectMembers(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch members")
+		return
+	}
 
-	report, err := domain.BuildDailyReport(dateStr, project.Name, []domain.ProjectReportInput{
+	scopeName := project.Name
+	if assigneeID != "" {
+		for _, m := range members {
+			if m.UserID == assigneeID {
+				scopeName = fmt.Sprintf("%s (%s)", project.Name, m.Name)
+				break
+			}
+		}
+	}
+
+	report, err := domain.BuildDailyReport(dateStr, scopeName, []domain.ProjectReportInput{
 		{Project: project, Tasks: tasks, Notes: notes},
-	})
+	}, assigneeID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"report": report})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"report":  report,
+		"members": members,
+	})
 }
 
 func (s *Server) handleGlobalDailyReport(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r.Context())
 	dateStr := strings.TrimSpace(r.URL.Query().Get("date"))
 	if dateStr == "" {
 		dateStr = time.Now().Format(domain.DateLayout)
 	}
+	assigneeID := strings.TrimSpace(r.URL.Query().Get("assignee_id"))
 
-	projects, err := s.store.ListProjects(r.Context())
+	projects, err := s.store.ListProjectsForUser(r.Context(), claims.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list projects")
 		return
 	}
 
 	inputs := make([]domain.ProjectReportInput, 0, len(projects))
+	memberMap := make(map[string]domain.ProjectMember)
 	for _, p := range projects {
 		tasks, err := s.store.ListTasksByProject(r.Context(), p.ID)
 		if err != nil {
@@ -725,6 +973,12 @@ func (s *Server) handleGlobalDailyReport(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusInternalServerError, "failed to fetch notes")
 			return
 		}
+		members, err := s.store.ListProjectMembers(r.Context(), p.ID)
+		if err == nil {
+			for _, m := range members {
+				memberMap[m.UserID] = m
+			}
+		}
 		inputs = append(inputs, domain.ProjectReportInput{
 			Project: p,
 			Tasks:   tasks,
@@ -732,13 +986,25 @@ func (s *Server) handleGlobalDailyReport(w http.ResponseWriter, r *http.Request)
 		})
 	}
 
-	report, err := domain.BuildDailyReport(dateStr, "All Projects", inputs)
+	allMembers := make([]domain.ProjectMember, 0, len(memberMap))
+	scopeName := "All Projects"
+	for _, m := range memberMap {
+		allMembers = append(allMembers, m)
+		if assigneeID != "" && m.UserID == assigneeID {
+			scopeName = fmt.Sprintf("All Projects (%s)", m.Name)
+		}
+	}
+
+	report, err := domain.BuildDailyReport(dateStr, scopeName, inputs, assigneeID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"report": report})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"report":  report,
+		"members": allMembers,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
