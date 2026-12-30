@@ -25,6 +25,7 @@ var (
 	ErrInvalidProgress   = errors.New("progress must be between 0 and 100")
 	ErrInvalidNoteTag    = errors.New("tag must be 'adhoc', 'fix', 'note', or 'blocker'")
 	ErrEmptyBody         = errors.New("comment body is required")
+	ErrInvalidFlowchart  = errors.New("invalid flowchart node or edge")
 )
 
 func ValidateProjectInput(in ProjectInput) error {
@@ -127,6 +128,30 @@ func ValidateKanbanColumnInput(in KanbanColumnInput) error {
 func ValidateCommentInput(in TaskCommentInput) error {
 	if strings.TrimSpace(in.Body) == "" {
 		return ErrEmptyBody
+	}
+	return nil
+}
+
+func ValidateFlowchart(fc Flowchart) error {
+	nodeIDs := make(map[string]bool, len(fc.Nodes))
+	for _, n := range fc.Nodes {
+		if strings.TrimSpace(n.ID) == "" || strings.TrimSpace(n.Label) == "" {
+			return ErrInvalidFlowchart
+		}
+		switch n.NodeType {
+		case FlowNodeStart, FlowNodeEnd, FlowNodeProcess, FlowNodeDecision, FlowNodeData, FlowNodeNote, FlowNodeTask:
+		default:
+			return ErrInvalidFlowchart
+		}
+		nodeIDs[n.ID] = true
+	}
+	for _, e := range fc.Edges {
+		if strings.TrimSpace(e.ID) == "" || !nodeIDs[e.SourceNodeID] || !nodeIDs[e.TargetNodeID] {
+			return ErrInvalidFlowchart
+		}
+		if e.EdgeType != "" && e.EdgeType != "smoothstep" && e.EdgeType != "straight" && e.EdgeType != "default" {
+			return ErrInvalidFlowchart
+		}
 	}
 	return nil
 }

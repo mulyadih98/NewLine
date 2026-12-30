@@ -160,3 +160,26 @@ func TestValidateProjectNoteInput(t *testing.T) {
 		t.Fatalf("expected ErrInvalidNoteTag, got %v", err)
 	}
 }
+
+func TestValidateFlowchart(t *testing.T) {
+	valid := Flowchart{
+		Nodes: []FlowchartNode{
+			{ID: "n1", NodeType: FlowNodeStart, Label: "Start", PosX: 0, PosY: 0},
+			{ID: "n2", NodeType: FlowNodeDecision, Label: "Approved?", PosX: 200, PosY: 0},
+		},
+		Edges: []FlowchartEdge{
+			{ID: "e1", SourceNodeID: "n1", TargetNodeID: "n2", Label: "Next", EdgeType: "smoothstep"},
+		},
+	}
+	if err := ValidateFlowchart(valid); err != nil {
+		t.Fatalf("expected valid flowchart, got %v", err)
+	}
+
+	badEdge := Flowchart{
+		Nodes: valid.Nodes,
+		Edges: []FlowchartEdge{{ID: "e2", SourceNodeID: "n1", TargetNodeID: "missing"}},
+	}
+	if err := ValidateFlowchart(badEdge); !errors.Is(err, ErrInvalidFlowchart) {
+		t.Fatalf("expected ErrInvalidFlowchart for dangling edge, got %v", err)
+	}
+}

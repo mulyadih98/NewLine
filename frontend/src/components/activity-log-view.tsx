@@ -17,6 +17,7 @@ const ACTION_LABELS: Record<string, string> = {
   comment_added: "commented",
   note_created: "added ad-hoc note",
   note_resolved: "resolved ad-hoc note",
+  flowchart_saved: "saved flowchart",
 };
 
 export function ActivityLogView({ projectId }: { projectId: string }) {

@@ -71,6 +71,9 @@ type Store interface {
 	CreateProjectNote(ctx context.Context, projectID string, in domain.ProjectNoteInput) (domain.ProjectNote, error)
 	UpdateProjectNote(ctx context.Context, projectID, noteID string, in domain.ProjectNoteInput) (domain.ProjectNote, error)
 	DeleteProjectNote(ctx context.Context, projectID, noteID string) error
+
+	GetFlowchart(ctx context.Context, projectID string) (domain.Flowchart, error)
+	SaveFlowchart(ctx context.Context, projectID string, fc domain.Flowchart) error
 }
 
 type PostgresStore struct {
@@ -1062,4 +1065,96 @@ func (s *PostgresStore) DeleteProjectNote(ctx context.Context, projectID, noteID
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *PostgresStore) GetFlowchart(ctx context.Context, projectID string) (domain.Flowchart, error) {
+	fc := domain.Flowchart{
+		Nodes: make([]domain.FlowchartNode, 0),
+		Edges: make([]domain.FlowchartEdge, 0),
+	}
+
+	nRows, err := s.pool.Query(ctx, `
+		SELECT id, task_id, node_type, label, info, color, pos_x, pos_y
+		FROM flowchart_nodes
+		WHERE project_id = $1
+		ORDER BY created_at ASC
+	`, projectID)
+	if err != nil {
+		return fc, err
+	}
+	defer nRows.Close()
+
+	for nRows.Next() {
+		var n domain.FlowchartNode
+		if err := nRows.Scan(&n.ID, &n.TaskID, &n.NodeType, &n.Label, &n.Info, &n.Color, &n.PosX, &n.PosY); err != nil {
+			return fc, err
+		}
+		fc.Nodes = append(fc.Nodes, n)
+	}
+	if err := nRows.Err(); err != nil {
+		return fc, err
+	}
+
+	eRows, err := s.pool.Query(ctx, `
+		SELECT id, source_node_id, target_node_id, label, edge_type
+		FROM flowchart_edges
+		WHERE project_id = $1
+		ORDER BY created_at ASC
+	`, projectID)
+	if err != nil {
+		return fc, err
+	}
+	defer eRows.Close()
+
+	for eRows.Next() {
+		var e domain.FlowchartEdge
+		if err := eRows.Scan(&e.ID, &e.SourceNodeID, &e.TargetNodeID, &e.Label, &e.EdgeType); err != nil {
+			return fc, err
+		}
+		fc.Edges = append(fc.Edges, e)
+	}
+	return fc, eRows.Err()
+}
+
+func (s *PostgresStore) SaveFlowchart(ctx context.Context, projectID string, fc domain.Flowchart) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM flowchart_edges WHERE project_id = $1`, projectID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM flowchart_nodes WHERE project_id = $1`, projectID); err != nil {
+		return err
+	}
+
+	for _, n := range fc.Nodes {
+		color := strings.TrimSpace(n.Color)
+		if color == "" {
+			color = "slate"
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO flowchart_nodes (id, project_id, task_id, node_type, label, info, color, pos_x, pos_y)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		`, n.ID, projectID, cleanNullableUUID(n.TaskID), string(n.NodeType), strings.TrimSpace(n.Label), strings.TrimSpace(n.Info), color, n.PosX, n.PosY); err != nil {
+			return err
+		}
+	}
+
+	for _, e := range fc.Edges {
+		et := strings.TrimSpace(e.EdgeType)
+		if et == "" {
+			et = "smoothstep"
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO flowchart_edges (id, project_id, source_node_id, target_node_id, label, edge_type)
+			VALUES ($1, $2, $3, $4, $5, $6)
+		`, e.ID, projectID, e.SourceNodeID, e.TargetNodeID, strings.TrimSpace(e.Label), et); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit(ctx)
 }

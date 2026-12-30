@@ -27,6 +27,7 @@ type memoryStore struct {
 	activities map[string][]domain.ProjectActivity
 	holidays   map[string]domain.Holiday
 	notes      map[string]domain.ProjectNote
+	flowcharts map[string]domain.Flowchart
 	seq        int
 }
 
@@ -42,6 +43,7 @@ func newMemoryStore() *memoryStore {
 		activities: make(map[string][]domain.ProjectActivity),
 		holidays:   make(map[string]domain.Holiday),
 		notes:      make(map[string]domain.ProjectNote),
+		flowcharts: make(map[string]domain.Flowchart),
 	}
 }
 
@@ -441,6 +443,18 @@ func (m *memoryStore) DeleteProjectNote(_ context.Context, projectID, noteID str
 		return repository.ErrNotFound
 	}
 	delete(m.notes, noteID)
+	return nil
+}
+
+func (m *memoryStore) GetFlowchart(_ context.Context, projectID string) (domain.Flowchart, error) {
+	if fc, ok := m.flowcharts[projectID]; ok {
+		return fc, nil
+	}
+	return domain.Flowchart{Nodes: []domain.FlowchartNode{}, Edges: []domain.FlowchartEdge{}}, nil
+}
+
+func (m *memoryStore) SaveFlowchart(_ context.Context, projectID string, fc domain.Flowchart) error {
+	m.flowcharts[projectID] = fc
 	return nil
 }
 

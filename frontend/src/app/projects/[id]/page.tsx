@@ -10,6 +10,7 @@ import {
   CalendarOff,
   CalendarRange,
   FileText,
+  GitBranch,
   Kanban,
   ListTree,
   Plus,
@@ -19,6 +20,7 @@ import {
 import { ActivityLogView } from "@/components/activity-log-view";
 import { AdhocNotesView } from "@/components/adhoc-notes-view";
 import { DailyReportView } from "@/components/daily-report-view";
+import { FlowchartView } from "@/components/flowchart-view";
 import { HolidaysPanel } from "@/components/holidays-panel";
 import { KanbanBoard } from "@/components/kanban-board";
 import { MembersPanel } from "@/components/members-panel";
@@ -39,7 +41,14 @@ import type {
   TaskInput,
 } from "@/lib/types";
 
-type ProjectTab = "wbs" | "board" | "timeline" | "notes" | "report" | "activity";
+type ProjectTab =
+  | "wbs"
+  | "board"
+  | "timeline"
+  | "flowchart"
+  | "notes"
+  | "report"
+  | "activity";
 
 export default function ProjectDetailPage() {
   const params = useParams<{ id: string }>();
@@ -452,6 +461,18 @@ export default function ProjectDetailPage() {
               </button>
               <button
                 type="button"
+                onClick={() => setTab("flowchart")}
+                className={`inline-flex items-center gap-1.5 border-l border-border px-2.5 py-1.5 text-xs font-medium ${
+                  tab === "flowchart"
+                    ? "bg-surface-muted text-ink"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                Flowchart
+              </button>
+              <button
+                type="button"
                 onClick={() => setTab("notes")}
                 className={`inline-flex items-center gap-1.5 border-l border-border px-2.5 py-1.5 text-xs font-medium ${
                   tab === "notes"
@@ -600,6 +621,12 @@ export default function ProjectDetailPage() {
               setSubTaskError(null);
               setSubTaskTarget({ parent, subtask });
             }}
+          />
+        ) : tab === "flowchart" ? (
+          <FlowchartView
+            projectId={projectId}
+            projectName={project?.name ?? "Project"}
+            tasks={tasks}
           />
         ) : tab === "notes" ? (
           <AdhocNotesView

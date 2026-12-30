@@ -209,3 +209,40 @@ export interface TaskInput {
   progress?: number;
   assignee_id?: string | null;
 }
+
+export type FlowNodeType =
+  | "start"
+  | "end"
+  | "process"
+  | "decision"
+  | "data"
+  | "note"
+  | "task";
+
+export interface FlowchartNode {
+  id: string;
+  task_id?: string | null;
+  node_type: FlowNodeType;
+  label: string;
+  info: string;
+  color: string;
+  pos_x: number;
+  pos_y: number;
+  task_status?: string;
+  task_progress?: number;
+  task_duration?: string;
+  task_assignee_name?: string;
+}
+
+export interface FlowchartEdge {
+  id: string;
+  source_node_id: string;
+  target_node_id: string;
+  label: string;
+  edge_type: "smoothstep" | "straight" | "default";
+}
+
+export interface Flowchart {
+  nodes: FlowchartNode[];
+  edges: FlowchartEdge[];
+}

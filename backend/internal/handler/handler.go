@@ -111,6 +111,9 @@ func (s *Server) Router() http.Handler {
 
 				r.Get("/report", s.handleProjectDailyReport)
 				r.Get("/timesheet.xlsx", s.handleProjectTimesheetXLSX)
+
+				r.Get("/flowchart", s.handleGetFlowchart)
+				r.Put("/flowchart", s.handleSaveFlowchart)
 			})
 		})
 	})
@@ -1139,6 +1142,75 @@ func (s *Server) handleGlobalTimesheetXLSX(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+func enrichFlowchartWithTasks(fc domain.Flowchart, tasks []domain.Task) domain.Flowchart {
+	taskMap := make(map[string]domain.Task, len(tasks))
+	for _, t := range tasks {
+		taskMap[t.ID] = t
+	}
+	for i := range fc.Nodes {
+		n := &fc.Nodes[i]
+		if n.TaskID == nil || *n.TaskID == "" {
+			continue
+		}
+		if t, ok := taskMap[*n.TaskID]; ok {
+			prog := t.Progress
+			n.TaskStatus = string(t.Status)
+			n.TaskProgress = &prog
+			n.TaskAssigneeName = t.AssigneeName
+			unit := "d"
+			if t.EstimateUnit == domain.EstimateHours {
+				unit = "h"
+			}
+			if t.EstimateValue == float64(int64(t.EstimateValue)) {
+				n.TaskDuration = fmt.Sprintf("%d%s", int64(t.EstimateValue), unit)
+			} else {
+				n.TaskDuration = fmt.Sprintf("%.1f%s", t.EstimateValue, unit)
+			}
+		}
+	}
+	return fc
+}
+
+func (s *Server) handleGetFlowchart(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	fc, err := s.store.GetFlowchart(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load flowchart")
+		return
+	}
+	tasks, err := s.store.ListTasksByProject(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch tasks")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"flowchart": enrichFlowchartWithTasks(fc, tasks),
+	})
+}
+
+func (s *Server) handleSaveFlowchart(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	var fc domain.Flowchart
+	if err := json.NewDecoder(r.Body).Decode(&fc); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if err := domain.ValidateFlowchart(fc); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.SaveFlowchart(r.Context(), projectID, fc); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save flowchart")
+		return
+	}
+	s.logActivity(r.Context(), projectID, "flowchart_saved", "Project Flowchart", fmt.Sprintf("%d nodes, %d edges", len(fc.Nodes), len(fc.Edges)))
+
+	tasks, _ := s.store.ListTasksByProject(r.Context(), projectID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"flowchart": enrichFlowchartWithTasks(fc, tasks),
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -1,5 +1,6 @@
 import type {
   DailyReport,
+  Flowchart,
   Holiday,
   HolidayInput,
   KanbanColumn,
@@ -346,5 +347,21 @@ export const api = {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  },
+
+  getFlowchart(projectId: string) {
+    return request<{ flowchart: Flowchart }>(
+      `/api/v1/projects/${projectId}/flowchart`
+    );
+  },
+
+  saveFlowchart(projectId: string, flowchart: Flowchart) {
+    return request<{ flowchart: Flowchart }>(
+      `/api/v1/projects/${projectId}/flowchart`,
+      {
+        method: "PUT",
+        body: JSON.stringify(flowchart),
+      }
+    );
   },
 };

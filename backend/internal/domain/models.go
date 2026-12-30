@@ -180,6 +180,47 @@ type ProjectActivity struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+type FlowNodeType string
+
+const (
+	FlowNodeStart    FlowNodeType = "start"
+	FlowNodeEnd      FlowNodeType = "end"
+	FlowNodeProcess  FlowNodeType = "process"
+	FlowNodeDecision FlowNodeType = "decision"
+	FlowNodeData     FlowNodeType = "data"
+	FlowNodeNote     FlowNodeType = "note"
+	FlowNodeTask     FlowNodeType = "task"
+)
+
+type FlowchartNode struct {
+	ID       string       `json:"id"`
+	TaskID   *string      `json:"task_id,omitempty"`
+	NodeType FlowNodeType `json:"node_type"`
+	Label    string       `json:"label"`
+	Info     string       `json:"info"`
+	Color    string       `json:"color"`
+	PosX     float64      `json:"pos_x"`
+	PosY     float64      `json:"pos_y"`
+	// Enriched live task info (read-only)
+	TaskStatus       string `json:"task_status,omitempty"`
+	TaskProgress     *int   `json:"task_progress,omitempty"`
+	TaskDuration     string `json:"task_duration,omitempty"`
+	TaskAssigneeName string `json:"task_assignee_name,omitempty"`
+}
+
+type FlowchartEdge struct {
+	ID           string `json:"id"`
+	SourceNodeID string `json:"source_node_id"`
+	TargetNodeID string `json:"target_node_id"`
+	Label        string `json:"label"`
+	EdgeType     string `json:"edge_type"`
+}
+
+type Flowchart struct {
+	Nodes []FlowchartNode `json:"nodes"`
+	Edges []FlowchartEdge `json:"edges"`
+}
+
 type SubTaskProgress struct {
 	Total   int `json:"total"`
 	Done    int `json:"done"`
