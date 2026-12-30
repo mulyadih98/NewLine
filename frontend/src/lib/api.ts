@@ -1,4 +1,5 @@
 import type {
+  DailyReport,
   Holiday,
   HolidayInput,
   Project,
@@ -237,5 +238,17 @@ export const api = {
     return request<void>(`/api/v1/projects/${projectId}/notes/${noteId}`, {
       method: "DELETE",
     });
+  },
+
+  getProjectDailyReport(projectId: string, date: string) {
+    return request<{ report: DailyReport }>(
+      `/api/v1/projects/${projectId}/report?date=${encodeURIComponent(date)}`
+    );
+  },
+
+  getGlobalDailyReport(date: string) {
+    return request<{ report: DailyReport }>(
+      `/api/v1/report/daily?date=${encodeURIComponent(date)}`
+    );
   },
 };

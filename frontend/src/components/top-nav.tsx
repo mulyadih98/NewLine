@@ -41,6 +41,12 @@ export function TopNav({
         </div>
 
         <div className="flex items-center gap-4">
+          <Link
+            href="/report"
+            className="text-xs font-medium text-ink-secondary hover:text-accent"
+          >
+            Daily Report
+          </Link>
           {user ? (
             <span className="hidden text-xs text-ink-muted sm:inline">
               {user.name} <span className="text-border-strong">·</span>{" "}

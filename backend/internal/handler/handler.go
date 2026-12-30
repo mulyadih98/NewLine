@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -82,6 +83,9 @@ func (s *Server) Router() http.Handler {
 			r.Post("/projects/{projectID}/notes", s.handleCreateProjectNote)
 			r.Put("/projects/{projectID}/notes/{noteID}", s.handleUpdateProjectNote)
 			r.Delete("/projects/{projectID}/notes/{noteID}", s.handleDeleteProjectNote)
+
+			r.Get("/projects/{projectID}/report", s.handleProjectDailyReport)
+			r.Get("/report/daily", s.handleGlobalDailyReport)
 		})
 	})
 
@@ -656,6 +660,85 @@ func (s *Server) handleDeleteProjectNote(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleProjectDailyReport(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	dateStr := strings.TrimSpace(r.URL.Query().Get("date"))
+	if dateStr == "" {
+		dateStr = time.Now().Format(domain.DateLayout)
+	}
+
+	project, err := s.store.GetProject(r.Context(), projectID)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch project")
+		return
+	}
+
+	tasks, err := s.store.ListTasksByProject(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch tasks")
+		return
+	}
+	notes, err := s.store.ListProjectNotes(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch notes")
+		return
+	}
+
+	report, err := domain.BuildDailyReport(dateStr, project.Name, []domain.ProjectReportInput{
+		{Project: project, Tasks: tasks, Notes: notes},
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"report": report})
+}
+
+func (s *Server) handleGlobalDailyReport(w http.ResponseWriter, r *http.Request) {
+	dateStr := strings.TrimSpace(r.URL.Query().Get("date"))
+	if dateStr == "" {
+		dateStr = time.Now().Format(domain.DateLayout)
+	}
+
+	projects, err := s.store.ListProjects(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list projects")
+		return
+	}
+
+	inputs := make([]domain.ProjectReportInput, 0, len(projects))
+	for _, p := range projects {
+		tasks, err := s.store.ListTasksByProject(r.Context(), p.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to fetch tasks")
+			return
+		}
+		notes, err := s.store.ListProjectNotes(r.Context(), p.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to fetch notes")
+			return
+		}
+		inputs = append(inputs, domain.ProjectReportInput{
+			Project: p,
+			Tasks:   tasks,
+			Notes:   notes,
+		})
+	}
+
+	report, err := domain.BuildDailyReport(dateStr, "All Projects", inputs)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"report": report})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

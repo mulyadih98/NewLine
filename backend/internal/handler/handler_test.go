@@ -419,4 +419,21 @@ func TestEndToEndFlow(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 on create note, got %d: %s", rec.Code, rec.Body.String())
 	}
+
+	// 9. Fetch daily report (project + global)
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projResp.Project.ID+"/report?date=2026-02-02", nil)
+	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on project daily report, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/report/daily?date=2026-02-02", nil)
+	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on global daily report, got %d: %s", rec.Code, rec.Body.String())
+	}
 }

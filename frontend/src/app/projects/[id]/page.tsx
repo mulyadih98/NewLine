@@ -8,11 +8,13 @@ import {
   ArrowLeft,
   CalendarOff,
   CalendarRange,
+  FileText,
   ListTree,
   Plus,
   StickyNote,
 } from "lucide-react";
 import { AdhocNotesView } from "@/components/adhoc-notes-view";
+import { DailyReportView } from "@/components/daily-report-view";
 import { HolidaysPanel } from "@/components/holidays-panel";
 import { SubTaskFormModal } from "@/components/subtask-form-modal";
 import { TaskFormModal } from "@/components/task-form-modal";
@@ -35,7 +37,9 @@ export default function ProjectDetailPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
 
-  const [tab, setTab] = useState<"wbs" | "timeline" | "notes">("wbs");
+  const [tab, setTab] = useState<"wbs" | "timeline" | "notes" | "report">(
+    "wbs"
+  );
   const [showHolidays, setShowHolidays] = useState(false);
 
   const [taskModalOpen, setTaskModalOpen] = useState(false);
@@ -371,6 +375,18 @@ export default function ProjectDetailPage() {
                 <StickyNote className="h-3.5 w-3.5" />
                 Ad-hoc{openNotesCount > 0 ? ` (${openNotesCount})` : ""}
               </button>
+              <button
+                type="button"
+                onClick={() => setTab("report")}
+                className={`inline-flex items-center gap-1.5 border-l border-border px-3 py-1.5 text-xs font-medium ${
+                  tab === "report"
+                    ? "bg-surface-muted text-ink"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Report
+              </button>
             </div>
 
             <button
@@ -445,7 +461,7 @@ export default function ProjectDetailPage() {
               setSubTaskTarget({ parent, subtask });
             }}
           />
-        ) : (
+        ) : tab === "notes" ? (
           <AdhocNotesView
             notes={notes}
             busy={
@@ -460,6 +476,8 @@ export default function ProjectDetailPage() {
             }
             onDelete={(noteId) => deleteNoteMutation.mutate(noteId)}
           />
+        ) : (
+          <DailyReportView projectId={projectId} />
         )}
       </main>
 

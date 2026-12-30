@@ -85,6 +85,36 @@ export interface ProjectNoteInput {
   is_resolved: boolean;
 }
 
+export interface DailyReportItem {
+  project_id: string;
+  project_name: string;
+  parent_title?: string;
+  title: string;
+  progress: number;
+  duration: string;
+  start_date: string;
+  end_date: string;
+  is_done: boolean;
+}
+
+export interface DailyReportNote {
+  project_id: string;
+  project_name: string;
+  tag: NoteTag;
+  title: string;
+  body?: string;
+  is_resolved: boolean;
+}
+
+export interface DailyReport {
+  date: string;
+  scope_name: string;
+  completed: DailyReportItem[];
+  in_progress: DailyReportItem[];
+  adhoc: DailyReportNote[];
+  plain_text: string;
+}
+
 export interface SubTaskProgress {
   total: number;
   done: number;
