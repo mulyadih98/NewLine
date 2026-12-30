@@ -23,6 +23,7 @@ var (
 	ErrInvalidDateRange  = errors.New("end_date cannot be earlier than start_date")
 	ErrInvalidStatus     = errors.New("status must be 'todo', 'in_progress', or 'done'")
 	ErrInvalidProgress   = errors.New("progress must be between 0 and 100")
+	ErrInvalidNoteTag    = errors.New("tag must be 'adhoc', 'fix', 'note', or 'blocker'")
 )
 
 func ValidateProjectInput(in ProjectInput) error {
@@ -181,6 +182,22 @@ func ValidateHolidayInput(in HolidayInput) error {
 		return ErrInvalidDateFormat
 	}
 	return nil
+}
+
+func ValidateProjectNoteInput(in ProjectNoteInput) error {
+	if strings.TrimSpace(in.Title) == "" {
+		return ErrEmptyTitle
+	}
+	tag := in.Tag
+	if tag == "" {
+		tag = NoteTagAdhoc
+	}
+	switch tag {
+	case NoteTagAdhoc, NoteTagFix, NoteTagNote, NoteTagBlocker:
+		return nil
+	default:
+		return ErrInvalidNoteTag
+	}
 }
 
 func CalculateSubTaskProgress(subtasks []SubTask) SubTaskProgress {

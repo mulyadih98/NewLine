@@ -10,7 +10,9 @@ import {
   CalendarRange,
   ListTree,
   Plus,
+  StickyNote,
 } from "lucide-react";
+import { AdhocNotesView } from "@/components/adhoc-notes-view";
 import { HolidaysPanel } from "@/components/holidays-panel";
 import { SubTaskFormModal } from "@/components/subtask-form-modal";
 import { TaskFormModal } from "@/components/task-form-modal";
@@ -20,6 +22,7 @@ import { WBSTable } from "@/components/wbs-table";
 import { api, ApiError, getToken } from "@/lib/api";
 import type {
   HolidayInput,
+  ProjectNoteInput,
   SubTask,
   SubTaskInput,
   Task,
@@ -32,7 +35,7 @@ export default function ProjectDetailPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
 
-  const [tab, setTab] = useState<"wbs" | "timeline">("wbs");
+  const [tab, setTab] = useState<"wbs" | "timeline" | "notes">("wbs");
   const [showHolidays, setShowHolidays] = useState(false);
 
   const [taskModalOpen, setTaskModalOpen] = useState(false);
@@ -45,6 +48,7 @@ export default function ProjectDetailPage() {
   } | null>(null);
   const [subTaskError, setSubTaskError] = useState<string | null>(null);
   const [holidayError, setHolidayError] = useState<string | null>(null);
+  const [noteError, setNoteError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!getToken()) {
@@ -204,6 +208,51 @@ export default function ProjectDetailPage() {
     },
   });
 
+  const createNoteMutation = useMutation({
+    mutationFn: (input: ProjectNoteInput) => api.createNote(projectId, input),
+    onSuccess: () => {
+      setNoteError(null);
+      refreshProject();
+    },
+    onError: (err) => {
+      setNoteError(
+        err instanceof ApiError ? err.message : "Failed to add note"
+      );
+    },
+  });
+
+  const updateNoteMutation = useMutation({
+    mutationFn: ({
+      noteId,
+      input,
+    }: {
+      noteId: string;
+      input: ProjectNoteInput;
+    }) => api.updateNote(projectId, noteId, input),
+    onSuccess: () => {
+      setNoteError(null);
+      refreshProject();
+    },
+    onError: (err) => {
+      setNoteError(
+        err instanceof ApiError ? err.message : "Failed to update note"
+      );
+    },
+  });
+
+  const deleteNoteMutation = useMutation({
+    mutationFn: (noteId: string) => api.deleteNote(projectId, noteId),
+    onSuccess: () => {
+      setNoteError(null);
+      refreshProject();
+    },
+    onError: (err) => {
+      setNoteError(
+        err instanceof ApiError ? err.message : "Failed to delete note"
+      );
+    },
+  });
+
   function openNewTask() {
     setEditingTask(null);
     setTaskModalError(null);
@@ -245,6 +294,8 @@ export default function ProjectDetailPage() {
   const project = detailQuery.data?.project;
   const tasks = detailQuery.data?.tasks ?? [];
   const holidays = detailQuery.data?.holidays ?? [];
+  const notes = detailQuery.data?.notes ?? [];
+  const openNotesCount = notes.filter((n) => !n.is_resolved).length;
   const timeline = detailQuery.data?.timeline ?? {
     start_date: "",
     end_date: "",
@@ -307,6 +358,18 @@ export default function ProjectDetailPage() {
               >
                 <CalendarRange className="h-3.5 w-3.5" />
                 Timeline
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("notes")}
+                className={`inline-flex items-center gap-1.5 border-l border-border px-3 py-1.5 text-xs font-medium ${
+                  tab === "notes"
+                    ? "bg-surface-muted text-ink"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                <StickyNote className="h-3.5 w-3.5" />
+                Ad-hoc{openNotesCount > 0 ? ` (${openNotesCount})` : ""}
               </button>
             </div>
 
@@ -371,7 +434,7 @@ export default function ProjectDetailPage() {
             }}
             onToggleSubTaskDone={handleToggleSubTaskDone}
           />
-        ) : (
+        ) : tab === "timeline" ? (
           <TimelineView
             tasks={tasks}
             holidays={holidays}
@@ -381,6 +444,21 @@ export default function ProjectDetailPage() {
               setSubTaskError(null);
               setSubTaskTarget({ parent, subtask });
             }}
+          />
+        ) : (
+          <AdhocNotesView
+            notes={notes}
+            busy={
+              createNoteMutation.isPending ||
+              updateNoteMutation.isPending ||
+              deleteNoteMutation.isPending
+            }
+            error={noteError}
+            onCreate={(input) => createNoteMutation.mutate(input)}
+            onUpdate={(noteId, input) =>
+              updateNoteMutation.mutate({ noteId, input })
+            }
+            onDelete={(noteId) => deleteNoteMutation.mutate(noteId)}
           />
         )}
       </main>

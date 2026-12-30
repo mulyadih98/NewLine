@@ -3,6 +3,8 @@ import type {
   HolidayInput,
   Project,
   ProjectInput,
+  ProjectNote,
+  ProjectNoteInput,
   SubTask,
   SubTaskInput,
   SubTaskProgress,
@@ -121,6 +123,7 @@ export const api = {
       project: Project;
       tasks: Task[];
       holidays: Holiday[];
+      notes: ProjectNote[];
       timeline: TimelineSummary;
     }>(`/api/v1/projects/${projectId}`);
   },
@@ -211,5 +214,28 @@ export const api = {
         method: "DELETE",
       }
     );
+  },
+
+  createNote(projectId: string, input: ProjectNoteInput) {
+    return request<{ note: ProjectNote }>(`/api/v1/projects/${projectId}/notes`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateNote(projectId: string, noteId: string, input: ProjectNoteInput) {
+    return request<{ note: ProjectNote }>(
+      `/api/v1/projects/${projectId}/notes/${noteId}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  deleteNote(projectId: string, noteId: string) {
+    return request<void>(`/api/v1/projects/${projectId}/notes/${noteId}`, {
+      method: "DELETE",
+    });
   },
 };

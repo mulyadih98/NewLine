@@ -77,6 +77,11 @@ func (s *Server) Router() http.Handler {
 			r.Get("/projects/{projectID}/holidays", s.handleListHolidays)
 			r.Post("/projects/{projectID}/holidays", s.handleCreateHoliday)
 			r.Delete("/projects/{projectID}/holidays/{holidayID}", s.handleDeleteHoliday)
+
+			r.Get("/projects/{projectID}/notes", s.handleListProjectNotes)
+			r.Post("/projects/{projectID}/notes", s.handleCreateProjectNote)
+			r.Put("/projects/{projectID}/notes/{noteID}", s.handleUpdateProjectNote)
+			r.Delete("/projects/{projectID}/notes/{noteID}", s.handleDeleteProjectNote)
 		})
 	})
 
@@ -269,10 +274,17 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	notes, err := s.store.ListProjectNotes(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch notes")
+		return
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"project":  project,
 		"tasks":    tasks,
 		"holidays": holidays,
+		"notes":    notes,
 		"timeline": domain.BuildTimelineSummary(tasks),
 	})
 }
@@ -553,6 +565,94 @@ func (s *Server) handleDeleteHoliday(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to delete holiday")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListProjectNotes(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	if _, err := s.store.GetProject(r.Context(), projectID); errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch project")
+		return
+	}
+
+	notes, err := s.store.ListProjectNotes(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list notes")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notes": notes})
+}
+
+func (s *Server) handleCreateProjectNote(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	if _, err := s.store.GetProject(r.Context(), projectID); errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch project")
+		return
+	}
+
+	var in domain.ProjectNoteInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if err := domain.ValidateProjectNoteInput(in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	note, err := s.store.CreateProjectNote(r.Context(), projectID, in)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create note")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"note": note})
+}
+
+func (s *Server) handleUpdateProjectNote(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	noteID := chi.URLParam(r, "noteID")
+
+	var in domain.ProjectNoteInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if err := domain.ValidateProjectNoteInput(in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	note, err := s.store.UpdateProjectNote(r.Context(), projectID, noteID, in)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "note not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update note")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"note": note})
+}
+
+func (s *Server) handleDeleteProjectNote(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	noteID := chi.URLParam(r, "noteID")
+
+	err := s.store.DeleteProjectNote(r.Context(), projectID, noteID)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "note not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to delete note")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

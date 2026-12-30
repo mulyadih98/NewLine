@@ -47,6 +47,11 @@ type Store interface {
 	ListHolidays(ctx context.Context, projectID string) ([]domain.Holiday, error)
 	CreateHoliday(ctx context.Context, projectID string, in domain.HolidayInput) (domain.Holiday, error)
 	DeleteHoliday(ctx context.Context, projectID, holidayID string) error
+
+	ListProjectNotes(ctx context.Context, projectID string) ([]domain.ProjectNote, error)
+	CreateProjectNote(ctx context.Context, projectID string, in domain.ProjectNoteInput) (domain.ProjectNote, error)
+	UpdateProjectNote(ctx context.Context, projectID, noteID string, in domain.ProjectNoteInput) (domain.ProjectNote, error)
+	DeleteProjectNote(ctx context.Context, projectID, noteID string) error
 }
 
 type PostgresStore struct {
@@ -621,6 +626,77 @@ func (s *PostgresStore) CreateHoliday(ctx context.Context, projectID string, in 
 
 func (s *PostgresStore) DeleteHoliday(ctx context.Context, projectID, holidayID string) error {
 	tag, err := s.pool.Exec(ctx, `DELETE FROM project_holidays WHERE id = $1 AND project_id = $2`, holidayID, projectID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) ListProjectNotes(ctx context.Context, projectID string) ([]domain.ProjectNote, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, project_id, tag, title, body, is_resolved, created_at, updated_at
+		FROM project_notes
+		WHERE project_id = $1
+		ORDER BY is_resolved ASC, created_at DESC
+	`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.ProjectNote, 0)
+	for rows.Next() {
+		var n domain.ProjectNote
+		if err := rows.Scan(&n.ID, &n.ProjectID, &n.Tag, &n.Title, &n.Body, &n.IsResolved, &n.CreatedAt, &n.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) CreateProjectNote(ctx context.Context, projectID string, in domain.ProjectNoteInput) (domain.ProjectNote, error) {
+	tag := in.Tag
+	if tag == "" {
+		tag = domain.NoteTagAdhoc
+	}
+	id := uuid.NewString()
+	var n domain.ProjectNote
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO project_notes (id, project_id, tag, title, body, is_resolved)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id, project_id, tag, title, body, is_resolved, created_at, updated_at
+	`, id, projectID, string(tag), strings.TrimSpace(in.Title), strings.TrimSpace(in.Body), in.IsResolved).Scan(
+		&n.ID, &n.ProjectID, &n.Tag, &n.Title, &n.Body, &n.IsResolved, &n.CreatedAt, &n.UpdatedAt,
+	)
+	return n, err
+}
+
+func (s *PostgresStore) UpdateProjectNote(ctx context.Context, projectID, noteID string, in domain.ProjectNoteInput) (domain.ProjectNote, error) {
+	tag := in.Tag
+	if tag == "" {
+		tag = domain.NoteTagAdhoc
+	}
+	var n domain.ProjectNote
+	err := s.pool.QueryRow(ctx, `
+		UPDATE project_notes
+		SET tag = $3, title = $4, body = $5, is_resolved = $6, updated_at = NOW()
+		WHERE id = $1 AND project_id = $2
+		RETURNING id, project_id, tag, title, body, is_resolved, created_at, updated_at
+	`, noteID, projectID, string(tag), strings.TrimSpace(in.Title), strings.TrimSpace(in.Body), in.IsResolved).Scan(
+		&n.ID, &n.ProjectID, &n.Tag, &n.Title, &n.Body, &n.IsResolved, &n.CreatedAt, &n.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ProjectNote{}, ErrNotFound
+	}
+	return n, err
+}
+
+func (s *PostgresStore) DeleteProjectNote(ctx context.Context, projectID, noteID string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM project_notes WHERE id = $1 AND project_id = $2`, noteID, projectID)
 	if err != nil {
 		return err
 	}

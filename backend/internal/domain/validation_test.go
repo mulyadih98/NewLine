@@ -144,3 +144,18 @@ func TestCalculateSubTaskProgress(t *testing.T) {
 		t.Fatalf("expected 2/3 (67%%), got %+v", got)
 	}
 }
+
+func TestValidateProjectNoteInput(t *testing.T) {
+	if err := ValidateProjectNoteInput(ProjectNoteInput{Tag: NoteTagFix, Title: "fix - login"}); err != nil {
+		t.Fatalf("expected valid note, got %v", err)
+	}
+	if err := ValidateProjectNoteInput(ProjectNoteInput{Title: "quick note"}); err != nil {
+		t.Fatalf("expected default tag valid, got %v", err)
+	}
+	if err := ValidateProjectNoteInput(ProjectNoteInput{Tag: NoteTagFix, Title: "  "}); !errors.Is(err, ErrEmptyTitle) {
+		t.Fatalf("expected ErrEmptyTitle, got %v", err)
+	}
+	if err := ValidateProjectNoteInput(ProjectNoteInput{Tag: "unknown", Title: "test"}); !errors.Is(err, ErrInvalidNoteTag) {
+		t.Fatalf("expected ErrInvalidNoteTag, got %v", err)
+	}
+}

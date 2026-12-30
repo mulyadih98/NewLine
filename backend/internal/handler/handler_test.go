@@ -21,6 +21,7 @@ type memoryStore struct {
 	tasks    map[string]domain.Task
 	subtasks map[string]domain.SubTask
 	holidays map[string]domain.Holiday
+	notes    map[string]domain.ProjectNote
 	seq      int
 }
 
@@ -31,6 +32,7 @@ func newMemoryStore() *memoryStore {
 		tasks:    make(map[string]domain.Task),
 		subtasks: make(map[string]domain.SubTask),
 		holidays: make(map[string]domain.Holiday),
+		notes:    make(map[string]domain.ProjectNote),
 	}
 }
 
@@ -250,6 +252,51 @@ func (m *memoryStore) DeleteHoliday(_ context.Context, projectID, holidayID stri
 	return nil
 }
 
+func (m *memoryStore) ListProjectNotes(_ context.Context, projectID string) ([]domain.ProjectNote, error) {
+	out := make([]domain.ProjectNote, 0)
+	for _, n := range m.notes {
+		if n.ProjectID == projectID {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+func (m *memoryStore) CreateProjectNote(_ context.Context, projectID string, in domain.ProjectNoteInput) (domain.ProjectNote, error) {
+	tag := in.Tag
+	if tag == "" {
+		tag = domain.NoteTagAdhoc
+	}
+	n := domain.ProjectNote{
+		ID: m.nextID("n"), ProjectID: projectID, Tag: tag, Title: in.Title, Body: in.Body,
+		IsResolved: in.IsResolved, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	m.notes[n.ID] = n
+	return n, nil
+}
+
+func (m *memoryStore) UpdateProjectNote(_ context.Context, projectID, noteID string, in domain.ProjectNoteInput) (domain.ProjectNote, error) {
+	n, ok := m.notes[noteID]
+	if !ok || n.ProjectID != projectID {
+		return domain.ProjectNote{}, repository.ErrNotFound
+	}
+	n.Tag = in.Tag
+	n.Title = in.Title
+	n.Body = in.Body
+	n.IsResolved = in.IsResolved
+	m.notes[noteID] = n
+	return n, nil
+}
+
+func (m *memoryStore) DeleteProjectNote(_ context.Context, projectID, noteID string) error {
+	n, ok := m.notes[noteID]
+	if !ok || n.ProjectID != projectID {
+		return repository.ErrNotFound
+	}
+	delete(m.notes, noteID)
+	return nil
+}
+
 func TestEndToEndFlow(t *testing.T) {
 	store := newMemoryStore()
 	authMgr := auth.NewManager("unit-test-secret", time.Hour)
@@ -361,5 +408,15 @@ func TestEndToEndFlow(t *testing.T) {
 	_ = json.NewDecoder(rec.Body).Decode(&detailResp)
 	if detailResp.Tasks[0].SubTaskTotal != 1 || detailResp.Tasks[0].SubTaskDone != 1 {
 		t.Fatalf("expected subtask counts 1/1, got %d/%d", detailResp.Tasks[0].SubTaskDone, detailResp.Tasks[0].SubTaskTotal)
+	}
+
+	// 8. Create & resolve ad-hoc note
+	noteBody := `{"tag":"fix","title":"fix - login","body":"handle token refresh"}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projResp.Project.ID+"/notes", bytes.NewBufferString(noteBody))
+	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on create note, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

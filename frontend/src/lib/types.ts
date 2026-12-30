@@ -65,6 +65,26 @@ export interface HolidayInput {
   name: string;
 }
 
+export type NoteTag = "adhoc" | "fix" | "note" | "blocker";
+
+export interface ProjectNote {
+  id: string;
+  project_id: string;
+  tag: NoteTag;
+  title: string;
+  body: string;
+  is_resolved: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectNoteInput {
+  tag: NoteTag;
+  title: string;
+  body: string;
+  is_resolved: boolean;
+}
+
 export interface SubTaskProgress {
   total: number;
   done: number;

@@ -93,6 +93,33 @@ type HolidayInput struct {
 	Name string `json:"name"`
 }
 
+type NoteTag string
+
+const (
+	NoteTagAdhoc   NoteTag = "adhoc"
+	NoteTagFix     NoteTag = "fix"
+	NoteTagNote    NoteTag = "note"
+	NoteTagBlocker NoteTag = "blocker"
+)
+
+type ProjectNote struct {
+	ID         string    `json:"id"`
+	ProjectID  string    `json:"project_id"`
+	Tag        NoteTag   `json:"tag"`
+	Title      string    `json:"title"`
+	Body       string    `json:"body"`
+	IsResolved bool      `json:"is_resolved"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+type ProjectNoteInput struct {
+	Tag        NoteTag `json:"tag"`
+	Title      string  `json:"title"`
+	Body       string  `json:"body"`
+	IsResolved bool    `json:"is_resolved"`
+}
+
 type SubTaskProgress struct {
 	Total   int `json:"total"`
 	Done    int `json:"done"`
