@@ -138,9 +138,7 @@ func ValidateFlowchart(fc Flowchart) error {
 		if strings.TrimSpace(n.ID) == "" || strings.TrimSpace(n.Label) == "" {
 			return ErrInvalidFlowchart
 		}
-		switch n.NodeType {
-		case FlowNodeStart, FlowNodeEnd, FlowNodeProcess, FlowNodeDecision, FlowNodeData, FlowNodeNote, FlowNodeTask:
-		default:
+		if !isValidColumnKey(string(n.NodeType)) {
 			return ErrInvalidFlowchart
 		}
 		nodeIDs[n.ID] = true
@@ -150,6 +148,12 @@ func ValidateFlowchart(fc Flowchart) error {
 			return ErrInvalidFlowchart
 		}
 		if e.EdgeType != "" && e.EdgeType != "smoothstep" && e.EdgeType != "straight" && e.EdgeType != "default" {
+			return ErrInvalidFlowchart
+		}
+		if e.LineStyle != "" && e.LineStyle != "solid" && e.LineStyle != "dashed" && e.LineStyle != "dotted" {
+			return ErrInvalidFlowchart
+		}
+		if e.ArrowType != "" && e.ArrowType != "end" && e.ArrowType != "both" && e.ArrowType != "none" {
 			return ErrInvalidFlowchart
 		}
 	}

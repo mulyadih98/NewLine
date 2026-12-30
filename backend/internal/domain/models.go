@@ -183,13 +183,22 @@ type ProjectActivity struct {
 type FlowNodeType string
 
 const (
-	FlowNodeStart    FlowNodeType = "start"
-	FlowNodeEnd      FlowNodeType = "end"
-	FlowNodeProcess  FlowNodeType = "process"
-	FlowNodeDecision FlowNodeType = "decision"
-	FlowNodeData     FlowNodeType = "data"
-	FlowNodeNote     FlowNodeType = "note"
-	FlowNodeTask     FlowNodeType = "task"
+	FlowNodeStart       FlowNodeType = "start"
+	FlowNodeEnd         FlowNodeType = "end"
+	FlowNodeProcess     FlowNodeType = "process"
+	FlowNodeDecision    FlowNodeType = "decision"
+	FlowNodeIO          FlowNodeType = "io"
+	FlowNodeDocument    FlowNodeType = "document"
+	FlowNodeData        FlowNodeType = "data"
+	FlowNodeSubprocess  FlowNodeType = "subprocess"
+	FlowNodePreparation FlowNodeType = "preparation"
+	FlowNodeDelay       FlowNodeType = "delay"
+	FlowNodeActor       FlowNodeType = "actor"
+	FlowNodeCloud       FlowNodeType = "cloud"
+	FlowNodeTrigger     FlowNodeType = "trigger"
+	FlowNodeNote        FlowNodeType = "note"
+	FlowNodeTask        FlowNodeType = "task"
+	FlowNodeGroup       FlowNodeType = "group"
 )
 
 type FlowchartNode struct {
@@ -201,6 +210,9 @@ type FlowchartNode struct {
 	Color    string       `json:"color"`
 	PosX     float64      `json:"pos_x"`
 	PosY     float64      `json:"pos_y"`
+	Width    float64      `json:"width"`
+	Height   float64      `json:"height"`
+	ZIndex   int          `json:"z_index"`
 	// Enriched live task info (read-only)
 	TaskStatus       string `json:"task_status,omitempty"`
 	TaskProgress     *int   `json:"task_progress,omitempty"`
@@ -214,6 +226,10 @@ type FlowchartEdge struct {
 	TargetNodeID string `json:"target_node_id"`
 	Label        string `json:"label"`
 	EdgeType     string `json:"edge_type"`
+	LineStyle    string `json:"line_style"`
+	ArrowType    string `json:"arrow_type"`
+	Color        string `json:"color"`
+	Animated     bool   `json:"animated"`
 }
 
 type Flowchart struct {

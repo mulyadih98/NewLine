@@ -1074,10 +1074,10 @@ func (s *PostgresStore) GetFlowchart(ctx context.Context, projectID string) (dom
 	}
 
 	nRows, err := s.pool.Query(ctx, `
-		SELECT id, task_id, node_type, label, info, color, pos_x, pos_y
+		SELECT id, task_id, node_type, label, info, color, pos_x, pos_y, width, height, z_index
 		FROM flowchart_nodes
 		WHERE project_id = $1
-		ORDER BY created_at ASC
+		ORDER BY z_index ASC, created_at ASC
 	`, projectID)
 	if err != nil {
 		return fc, err
@@ -1086,7 +1086,7 @@ func (s *PostgresStore) GetFlowchart(ctx context.Context, projectID string) (dom
 
 	for nRows.Next() {
 		var n domain.FlowchartNode
-		if err := nRows.Scan(&n.ID, &n.TaskID, &n.NodeType, &n.Label, &n.Info, &n.Color, &n.PosX, &n.PosY); err != nil {
+		if err := nRows.Scan(&n.ID, &n.TaskID, &n.NodeType, &n.Label, &n.Info, &n.Color, &n.PosX, &n.PosY, &n.Width, &n.Height, &n.ZIndex); err != nil {
 			return fc, err
 		}
 		fc.Nodes = append(fc.Nodes, n)
@@ -1096,7 +1096,7 @@ func (s *PostgresStore) GetFlowchart(ctx context.Context, projectID string) (dom
 	}
 
 	eRows, err := s.pool.Query(ctx, `
-		SELECT id, source_node_id, target_node_id, label, edge_type
+		SELECT id, source_node_id, target_node_id, label, edge_type, line_style, arrow_type, color, animated
 		FROM flowchart_edges
 		WHERE project_id = $1
 		ORDER BY created_at ASC
@@ -1108,7 +1108,7 @@ func (s *PostgresStore) GetFlowchart(ctx context.Context, projectID string) (dom
 
 	for eRows.Next() {
 		var e domain.FlowchartEdge
-		if err := eRows.Scan(&e.ID, &e.SourceNodeID, &e.TargetNodeID, &e.Label, &e.EdgeType); err != nil {
+		if err := eRows.Scan(&e.ID, &e.SourceNodeID, &e.TargetNodeID, &e.Label, &e.EdgeType, &e.LineStyle, &e.ArrowType, &e.Color, &e.Animated); err != nil {
 			return fc, err
 		}
 		fc.Edges = append(fc.Edges, e)
@@ -1136,9 +1136,9 @@ func (s *PostgresStore) SaveFlowchart(ctx context.Context, projectID string, fc 
 			color = "slate"
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO flowchart_nodes (id, project_id, task_id, node_type, label, info, color, pos_x, pos_y)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		`, n.ID, projectID, cleanNullableUUID(n.TaskID), string(n.NodeType), strings.TrimSpace(n.Label), strings.TrimSpace(n.Info), color, n.PosX, n.PosY); err != nil {
+			INSERT INTO flowchart_nodes (id, project_id, task_id, node_type, label, info, color, pos_x, pos_y, width, height, z_index)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		`, n.ID, projectID, cleanNullableUUID(n.TaskID), string(n.NodeType), strings.TrimSpace(n.Label), strings.TrimSpace(n.Info), color, n.PosX, n.PosY, n.Width, n.Height, n.ZIndex); err != nil {
 			return err
 		}
 	}
@@ -1148,10 +1148,22 @@ func (s *PostgresStore) SaveFlowchart(ctx context.Context, projectID string, fc 
 		if et == "" {
 			et = "smoothstep"
 		}
+		ls := strings.TrimSpace(e.LineStyle)
+		if ls == "" {
+			ls = "solid"
+		}
+		at := strings.TrimSpace(e.ArrowType)
+		if at == "" {
+			at = "end"
+		}
+		ec := strings.TrimSpace(e.Color)
+		if ec == "" {
+			ec = "slate"
+		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO flowchart_edges (id, project_id, source_node_id, target_node_id, label, edge_type)
-			VALUES ($1, $2, $3, $4, $5, $6)
-		`, e.ID, projectID, e.SourceNodeID, e.TargetNodeID, strings.TrimSpace(e.Label), et); err != nil {
+			INSERT INTO flowchart_edges (id, project_id, source_node_id, target_node_id, label, edge_type, line_style, arrow_type, color, animated)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`, e.ID, projectID, e.SourceNodeID, e.TargetNodeID, strings.TrimSpace(e.Label), et, ls, at, ec, e.Animated); err != nil {
 			return err
 		}
 	}

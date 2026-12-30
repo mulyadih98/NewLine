@@ -215,9 +215,21 @@ export type FlowNodeType =
   | "end"
   | "process"
   | "decision"
+  | "io"
+  | "document"
   | "data"
+  | "subprocess"
+  | "preparation"
+  | "delay"
+  | "actor"
+  | "cloud"
+  | "trigger"
   | "note"
-  | "task";
+  | "task"
+  | "group";
+
+export type FlowEdgeLineStyle = "solid" | "dashed" | "dotted";
+export type FlowEdgeArrowType = "end" | "both" | "none";
 
 export interface FlowchartNode {
   id: string;
@@ -228,6 +240,9 @@ export interface FlowchartNode {
   color: string;
   pos_x: number;
   pos_y: number;
+  width?: number;
+  height?: number;
+  z_index?: number;
   task_status?: string;
   task_progress?: number;
   task_duration?: string;
@@ -240,6 +255,10 @@ export interface FlowchartEdge {
   target_node_id: string;
   label: string;
   edge_type: "smoothstep" | "straight" | "default";
+  line_style?: FlowEdgeLineStyle;
+  arrow_type?: FlowEdgeArrowType;
+  color?: string;
+  animated?: boolean;
 }
 
 export interface Flowchart {
