@@ -1,4 +1,6 @@
 import type {
+  Holiday,
+  HolidayInput,
   Project,
   ProjectInput,
   SubTask,
@@ -118,6 +120,7 @@ export const api = {
     return request<{
       project: Project;
       tasks: Task[];
+      holidays: Holiday[];
       timeline: TimelineSummary;
     }>(`/api/v1/projects/${projectId}`);
   },
@@ -185,6 +188,25 @@ export const api = {
   deleteSubTask(projectId: string, taskId: string, subtaskId: string) {
     return request<void>(
       `/api/v1/projects/${projectId}/tasks/${taskId}/subtasks/${subtaskId}`,
+      {
+        method: "DELETE",
+      }
+    );
+  },
+
+  createHoliday(projectId: string, input: HolidayInput) {
+    return request<{ holiday: Holiday }>(
+      `/api/v1/projects/${projectId}/holidays`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  deleteHoliday(projectId: string, holidayId: string) {
+    return request<void>(
+      `/api/v1/projects/${projectId}/holidays/${holidayId}`,
       {
         method: "DELETE",
       }

@@ -22,6 +22,7 @@ var (
 	ErrInvalidDateFormat = errors.New("date must use YYYY-MM-DD format")
 	ErrInvalidDateRange  = errors.New("end_date cannot be earlier than start_date")
 	ErrInvalidStatus     = errors.New("status must be 'todo', 'in_progress', or 'done'")
+	ErrInvalidProgress   = errors.New("progress must be between 0 and 100")
 )
 
 func ValidateProjectInput(in ProjectInput) error {
@@ -71,6 +72,9 @@ func ValidateTaskInput(in TaskInput) error {
 	}
 	if status != StatusTodo && status != StatusInProgress && status != StatusDone {
 		return ErrInvalidStatus
+	}
+	if in.Progress != nil && (*in.Progress < 0 || *in.Progress > 100) {
+		return ErrInvalidProgress
 	}
 
 	return nil
@@ -122,6 +126,7 @@ func BuildTimelineSummary(tasks []Task) TimelineSummary {
 		TotalTasks:    len(tasks),
 		DoneTasks:     doneCount,
 		TotalEstHours: math.Round(totalHours*100) / 100,
+		TotalEstDays:  math.Round((totalHours/HoursPerWorkDay)*100) / 100,
 	}
 
 	if hasValidDates {
@@ -136,6 +141,44 @@ func BuildTimelineSummary(tasks []Task) TimelineSummary {
 func ValidateSubTaskInput(in SubTaskInput) error {
 	if strings.TrimSpace(in.Title) == "" {
 		return ErrEmptyTitle
+	}
+	if in.EstimateValue != 0 && (in.EstimateValue < 0 || math.IsNaN(in.EstimateValue) || math.IsInf(in.EstimateValue, 0)) {
+		return ErrInvalidEstimate
+	}
+	if in.EstimateUnit != "" && in.EstimateUnit != EstimateHours && in.EstimateUnit != EstimateDays {
+		return ErrInvalidUnit
+	}
+	if in.Progress != nil && (*in.Progress < 0 || *in.Progress > 100) {
+		return ErrInvalidProgress
+	}
+	if in.StartDate != "" {
+		s, err := time.Parse(DateLayout, in.StartDate)
+		if err != nil {
+			return ErrInvalidDateFormat
+		}
+		if in.EndDate != "" {
+			e, err := time.Parse(DateLayout, in.EndDate)
+			if err != nil {
+				return ErrInvalidDateFormat
+			}
+			if e.Before(s) {
+				return ErrInvalidDateRange
+			}
+		}
+	} else if in.EndDate != "" {
+		if _, err := time.Parse(DateLayout, in.EndDate); err != nil {
+			return ErrInvalidDateFormat
+		}
+	}
+	return nil
+}
+
+func ValidateHolidayInput(in HolidayInput) error {
+	if strings.TrimSpace(in.Name) == "" {
+		return ErrEmptyName
+	}
+	if _, err := time.Parse(DateLayout, in.Date); err != nil {
+		return ErrInvalidDateFormat
 	}
 	return nil
 }

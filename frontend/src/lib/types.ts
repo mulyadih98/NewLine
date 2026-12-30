@@ -18,6 +18,21 @@ export interface Project {
   updated_at: string;
 }
 
+export interface SubTask {
+  id: string;
+  task_id: string;
+  title: string;
+  is_done: boolean;
+  progress: number;
+  estimate_value: number;
+  estimate_unit: EstimateUnit;
+  start_date?: string;
+  end_date?: string;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Task {
   id: string;
   project_id: string;
@@ -29,20 +44,25 @@ export interface Task {
   start_date: string; // YYYY-MM-DD
   end_date: string; // YYYY-MM-DD
   status: TaskStatus;
+  progress: number;
   subtask_total: number;
   subtask_done: number;
+  subtasks?: SubTask[];
   created_at: string;
   updated_at: string;
 }
 
-export interface SubTask {
+export interface Holiday {
   id: string;
-  task_id: string;
-  title: string;
-  is_done: boolean;
-  sort_order: number;
+  project_id: string;
+  date: string; // YYYY-MM-DD
+  name: string;
   created_at: string;
-  updated_at: string;
+}
+
+export interface HolidayInput {
+  date: string;
+  name: string;
 }
 
 export interface SubTaskProgress {
@@ -54,6 +74,11 @@ export interface SubTaskProgress {
 export interface SubTaskInput {
   title: string;
   is_done: boolean;
+  progress?: number;
+  estimate_value: number;
+  estimate_unit: EstimateUnit;
+  start_date: string;
+  end_date: string;
   sort_order?: number;
 }
 
@@ -64,6 +89,7 @@ export interface TimelineSummary {
   total_tasks: number;
   done_tasks: number;
   total_estimate_hours: number;
+  total_estimate_days: number;
 }
 
 export interface ProjectInput {
@@ -79,4 +105,5 @@ export interface TaskInput {
   start_date: string;
   end_date: string;
   status: TaskStatus;
+  progress?: number;
 }

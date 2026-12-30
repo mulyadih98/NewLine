@@ -73,6 +73,10 @@ func (s *Server) Router() http.Handler {
 			r.Post("/projects/{projectID}/tasks/{taskID}/subtasks", s.handleCreateSubTask)
 			r.Put("/projects/{projectID}/tasks/{taskID}/subtasks/{subtaskID}", s.handleUpdateSubTask)
 			r.Delete("/projects/{projectID}/tasks/{taskID}/subtasks/{subtaskID}", s.handleDeleteSubTask)
+
+			r.Get("/projects/{projectID}/holidays", s.handleListHolidays)
+			r.Post("/projects/{projectID}/holidays", s.handleCreateHoliday)
+			r.Delete("/projects/{projectID}/holidays/{holidayID}", s.handleDeleteHoliday)
 		})
 	})
 
@@ -259,9 +263,16 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	holidays, err := s.store.ListHolidays(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch holidays")
+		return
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"project":  project,
 		"tasks":    tasks,
+		"holidays": holidays,
 		"timeline": domain.BuildTimelineSummary(tasks),
 	})
 }
@@ -480,6 +491,68 @@ func (s *Server) handleDeleteSubTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to delete subtask")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListHolidays(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	if _, err := s.store.GetProject(r.Context(), projectID); errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch project")
+		return
+	}
+
+	holidays, err := s.store.ListHolidays(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list holidays")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"holidays": holidays})
+}
+
+func (s *Server) handleCreateHoliday(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	if _, err := s.store.GetProject(r.Context(), projectID); errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch project")
+		return
+	}
+
+	var in domain.HolidayInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if err := domain.ValidateHolidayInput(in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	holiday, err := s.store.CreateHoliday(r.Context(), projectID, in)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save holiday")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"holiday": holiday})
+}
+
+func (s *Server) handleDeleteHoliday(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	holidayID := chi.URLParam(r, "holidayID")
+
+	err := s.store.DeleteHoliday(r.Context(), projectID, holidayID)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "holiday not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to delete holiday")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

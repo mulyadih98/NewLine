@@ -43,6 +43,10 @@ type Store interface {
 	CreateSubTask(ctx context.Context, projectID, taskID string, in domain.SubTaskInput) (domain.SubTask, error)
 	UpdateSubTask(ctx context.Context, projectID, taskID, subtaskID string, in domain.SubTaskInput) (domain.SubTask, error)
 	DeleteSubTask(ctx context.Context, projectID, taskID, subtaskID string) error
+
+	ListHolidays(ctx context.Context, projectID string) ([]domain.Holiday, error)
+	CreateHoliday(ctx context.Context, projectID string, in domain.HolidayInput) (domain.Holiday, error)
+	DeleteHoliday(ctx context.Context, projectID, holidayID string) error
 }
 
 type PostgresStore struct {
@@ -234,16 +238,11 @@ func (s *PostgresStore) DeleteProject(ctx context.Context, id string) error {
 
 func (s *PostgresStore) ListTasksByProject(ctx context.Context, projectID string) ([]domain.Task, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT t.id, t.project_id, t.assignee_id, t.title, t.description, t.estimate_value, t.estimate_unit,
-		       t.start_date, t.end_date, t.status,
-		       COUNT(st.id) AS subtask_total,
-		       COUNT(st.id) FILTER (WHERE st.is_done) AS subtask_done,
-		       t.created_at, t.updated_at
-		FROM tasks t
-		LEFT JOIN subtasks st ON st.task_id = t.id
-		WHERE t.project_id = $1
-		GROUP BY t.id
-		ORDER BY t.start_date ASC, t.end_date ASC, t.created_at ASC
+		SELECT id, project_id, assignee_id, title, description, estimate_value, estimate_unit,
+		       start_date, end_date, status, progress, created_at, updated_at
+		FROM tasks
+		WHERE project_id = $1
+		ORDER BY start_date ASC, end_date ASC, created_at ASC
 	`, projectID)
 	if err != nil {
 		return nil, err
@@ -251,21 +250,80 @@ func (s *PostgresStore) ListTasksByProject(ctx context.Context, projectID string
 	defer rows.Close()
 
 	tasks := make([]domain.Task, 0)
+	taskIdx := make(map[string]int)
 	for rows.Next() {
 		var t domain.Task
 		var startDate, endDate time.Time
 		if err := rows.Scan(
 			&t.ID, &t.ProjectID, &t.AssigneeID, &t.Title, &t.Description,
 			&t.EstimateValue, &t.EstimateUnit, &startDate, &endDate,
-			&t.Status, &t.SubTaskTotal, &t.SubTaskDone, &t.CreatedAt, &t.UpdatedAt,
+			&t.Status, &t.Progress, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		t.StartDate = startDate.Format(domain.DateLayout)
 		t.EndDate = endDate.Format(domain.DateLayout)
+		t.SubTasks = make([]domain.SubTask, 0)
+		taskIdx[t.ID] = len(tasks)
 		tasks = append(tasks, t)
 	}
-	return tasks, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if len(tasks) == 0 {
+		return tasks, nil
+	}
+
+	stRows, err := s.pool.Query(ctx, `
+		SELECT st.id, st.task_id, st.title, st.is_done, st.progress,
+		       st.estimate_value, st.estimate_unit, st.start_date, st.end_date,
+		       st.sort_order, st.created_at, st.updated_at
+		FROM subtasks st
+		JOIN tasks t ON t.id = st.task_id
+		WHERE t.project_id = $1
+		ORDER BY st.sort_order ASC, st.created_at ASC
+	`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer stRows.Close()
+
+	for stRows.Next() {
+		var st domain.SubTask
+		var startDate, endDate *time.Time
+		if err := stRows.Scan(
+			&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.Progress,
+			&st.EstimateValue, &st.EstimateUnit, &startDate, &endDate,
+			&st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if startDate != nil {
+			st.StartDate = startDate.Format(domain.DateLayout)
+		}
+		if endDate != nil {
+			st.EndDate = endDate.Format(domain.DateLayout)
+		}
+		if idx, ok := taskIdx[st.TaskID]; ok {
+			tasks[idx].SubTasks = append(tasks[idx].SubTasks, st)
+		}
+	}
+	if err := stRows.Err(); err != nil {
+		return nil, err
+	}
+
+	return domain.ApplyWBSRollup(tasks), nil
+}
+
+func resolveTaskProgress(status domain.TaskStatus, inProgress *int) int {
+	if inProgress != nil {
+		return *inProgress
+	}
+	if status == domain.StatusDone {
+		return 100
+	}
+	return 0
 }
 
 func (s *PostgresStore) CreateTask(ctx context.Context, projectID string, in domain.TaskInput) (domain.Task, error) {
@@ -274,20 +332,21 @@ func (s *PostgresStore) CreateTask(ctx context.Context, projectID string, in dom
 	if status == "" {
 		status = domain.StatusTodo
 	}
+	progress := resolveTaskProgress(status, in.Progress)
 
 	var t domain.Task
 	var startDate, endDate time.Time
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO tasks (id, project_id, assignee_id, title, description, estimate_value, estimate_unit, start_date, end_date, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10)
+		INSERT INTO tasks (id, project_id, assignee_id, title, description, estimate_value, estimate_unit, start_date, end_date, status, progress)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10, $11)
 		RETURNING id, project_id, assignee_id, title, description, estimate_value, estimate_unit,
-		          start_date, end_date, status, created_at, updated_at
+		          start_date, end_date, status, progress, created_at, updated_at
 	`, id, projectID, in.AssigneeID, strings.TrimSpace(in.Title), strings.TrimSpace(in.Description),
-		in.EstimateValue, string(in.EstimateUnit), in.StartDate, in.EndDate, string(status),
+		in.EstimateValue, string(in.EstimateUnit), in.StartDate, in.EndDate, string(status), progress,
 	).Scan(
 		&t.ID, &t.ProjectID, &t.AssigneeID, &t.Title, &t.Description,
 		&t.EstimateValue, &t.EstimateUnit, &startDate, &endDate,
-		&t.Status, &t.CreatedAt, &t.UpdatedAt,
+		&t.Status, &t.Progress, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
 		return domain.Task{}, err
@@ -302,6 +361,7 @@ func (s *PostgresStore) UpdateTask(ctx context.Context, projectID, taskID string
 	if status == "" {
 		status = domain.StatusTodo
 	}
+	progress := resolveTaskProgress(status, in.Progress)
 
 	var t domain.Task
 	var startDate, endDate time.Time
@@ -310,16 +370,16 @@ func (s *PostgresStore) UpdateTask(ctx context.Context, projectID, taskID string
 		SET assignee_id = $3, title = $4, description = $5,
 		    estimate_value = $6, estimate_unit = $7,
 		    start_date = $8::date, end_date = $9::date,
-		    status = $10, updated_at = NOW()
+		    status = $10, progress = $11, updated_at = NOW()
 		WHERE id = $1 AND project_id = $2
 		RETURNING id, project_id, assignee_id, title, description, estimate_value, estimate_unit,
-		          start_date, end_date, status, created_at, updated_at
+		          start_date, end_date, status, progress, created_at, updated_at
 	`, taskID, projectID, in.AssigneeID, strings.TrimSpace(in.Title), strings.TrimSpace(in.Description),
-		in.EstimateValue, string(in.EstimateUnit), in.StartDate, in.EndDate, string(status),
+		in.EstimateValue, string(in.EstimateUnit), in.StartDate, in.EndDate, string(status), progress,
 	).Scan(
 		&t.ID, &t.ProjectID, &t.AssigneeID, &t.Title, &t.Description,
 		&t.EstimateValue, &t.EstimateUnit, &startDate, &endDate,
-		&t.Status, &t.CreatedAt, &t.UpdatedAt,
+		&t.Status, &t.Progress, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Task{}, ErrNotFound
@@ -349,6 +409,36 @@ func (s *PostgresStore) taskBelongsToProject(ctx context.Context, projectID, tas
 	return exists, err
 }
 
+func normalizeSubTaskFields(in domain.SubTaskInput) (estVal float64, estUnit domain.EstimateUnit, startPtr, endPtr *string, progress int, isDone bool) {
+	estVal = in.EstimateValue
+	if estVal <= 0 {
+		estVal = 1
+	}
+	estUnit = in.EstimateUnit
+	if estUnit == "" {
+		estUnit = domain.EstimateDays
+	}
+	if strings.TrimSpace(in.StartDate) != "" {
+		s := strings.TrimSpace(in.StartDate)
+		startPtr = &s
+	}
+	if strings.TrimSpace(in.EndDate) != "" {
+		e := strings.TrimSpace(in.EndDate)
+		endPtr = &e
+	}
+	if in.Progress != nil {
+		progress = *in.Progress
+		isDone = progress >= 100
+	} else if in.IsDone {
+		progress = 100
+		isDone = true
+	} else {
+		progress = 0
+		isDone = false
+	}
+	return
+}
+
 func (s *PostgresStore) ListSubTasks(ctx context.Context, projectID, taskID string) ([]domain.SubTask, error) {
 	ok, err := s.taskBelongsToProject(ctx, projectID, taskID)
 	if err != nil {
@@ -359,7 +449,8 @@ func (s *PostgresStore) ListSubTasks(ctx context.Context, projectID, taskID stri
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, task_id, title, is_done, sort_order, created_at, updated_at
+		SELECT id, task_id, title, is_done, progress, estimate_value, estimate_unit,
+		       start_date, end_date, sort_order, created_at, updated_at
 		FROM subtasks
 		WHERE task_id = $1
 		ORDER BY sort_order ASC, created_at ASC
@@ -372,8 +463,19 @@ func (s *PostgresStore) ListSubTasks(ctx context.Context, projectID, taskID stri
 	items := make([]domain.SubTask, 0)
 	for rows.Next() {
 		var st domain.SubTask
-		if err := rows.Scan(&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.SortOrder, &st.CreatedAt, &st.UpdatedAt); err != nil {
+		var startDate, endDate *time.Time
+		if err := rows.Scan(
+			&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.Progress,
+			&st.EstimateValue, &st.EstimateUnit, &startDate, &endDate,
+			&st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
+		); err != nil {
 			return nil, err
+		}
+		if startDate != nil {
+			st.StartDate = startDate.Format(domain.DateLayout)
+		}
+		if endDate != nil {
+			st.EndDate = endDate.Format(domain.DateLayout)
 		}
 		items = append(items, st)
 	}
@@ -389,16 +491,29 @@ func (s *PostgresStore) CreateSubTask(ctx context.Context, projectID, taskID str
 		return domain.SubTask{}, ErrNotFound
 	}
 
+	estVal, estUnit, startPtr, endPtr, progress, isDone := normalizeSubTaskFields(in)
 	id := uuid.NewString()
 	var st domain.SubTask
+	var startDate, endDate *time.Time
 	err = s.pool.QueryRow(ctx, `
-		INSERT INTO subtasks (id, task_id, title, is_done, sort_order)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, task_id, title, is_done, sort_order, created_at, updated_at
-	`, id, taskID, strings.TrimSpace(in.Title), in.IsDone, in.SortOrder).Scan(
-		&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
+		INSERT INTO subtasks (id, task_id, title, is_done, progress, estimate_value, estimate_unit, start_date, end_date, sort_order)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10)
+		RETURNING id, task_id, title, is_done, progress, estimate_value, estimate_unit, start_date, end_date, sort_order, created_at, updated_at
+	`, id, taskID, strings.TrimSpace(in.Title), isDone, progress, estVal, string(estUnit), startPtr, endPtr, in.SortOrder).Scan(
+		&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.Progress,
+		&st.EstimateValue, &st.EstimateUnit, &startDate, &endDate,
+		&st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
 	)
-	return st, err
+	if err != nil {
+		return domain.SubTask{}, err
+	}
+	if startDate != nil {
+		st.StartDate = startDate.Format(domain.DateLayout)
+	}
+	if endDate != nil {
+		st.EndDate = endDate.Format(domain.DateLayout)
+	}
+	return st, nil
 }
 
 func (s *PostgresStore) UpdateSubTask(ctx context.Context, projectID, taskID, subtaskID string, in domain.SubTaskInput) (domain.SubTask, error) {
@@ -410,19 +525,35 @@ func (s *PostgresStore) UpdateSubTask(ctx context.Context, projectID, taskID, su
 		return domain.SubTask{}, ErrNotFound
 	}
 
+	estVal, estUnit, startPtr, endPtr, progress, isDone := normalizeSubTaskFields(in)
 	var st domain.SubTask
+	var startDate, endDate *time.Time
 	err = s.pool.QueryRow(ctx, `
 		UPDATE subtasks
-		SET title = $3, is_done = $4, sort_order = $5, updated_at = NOW()
+		SET title = $3, is_done = $4, progress = $5,
+		    estimate_value = $6, estimate_unit = $7,
+		    start_date = $8::date, end_date = $9::date,
+		    sort_order = $10, updated_at = NOW()
 		WHERE id = $1 AND task_id = $2
-		RETURNING id, task_id, title, is_done, sort_order, created_at, updated_at
-	`, subtaskID, taskID, strings.TrimSpace(in.Title), in.IsDone, in.SortOrder).Scan(
-		&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
+		RETURNING id, task_id, title, is_done, progress, estimate_value, estimate_unit, start_date, end_date, sort_order, created_at, updated_at
+	`, subtaskID, taskID, strings.TrimSpace(in.Title), isDone, progress, estVal, string(estUnit), startPtr, endPtr, in.SortOrder).Scan(
+		&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.Progress,
+		&st.EstimateValue, &st.EstimateUnit, &startDate, &endDate,
+		&st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.SubTask{}, ErrNotFound
 	}
-	return st, err
+	if err != nil {
+		return domain.SubTask{}, err
+	}
+	if startDate != nil {
+		st.StartDate = startDate.Format(domain.DateLayout)
+	}
+	if endDate != nil {
+		st.EndDate = endDate.Format(domain.DateLayout)
+	}
+	return st, nil
 }
 
 func (s *PostgresStore) DeleteSubTask(ctx context.Context, projectID, taskID, subtaskID string) error {
@@ -435,6 +566,61 @@ func (s *PostgresStore) DeleteSubTask(ctx context.Context, projectID, taskID, su
 	}
 
 	tag, err := s.pool.Exec(ctx, `DELETE FROM subtasks WHERE id = $1 AND task_id = $2`, subtaskID, taskID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) ListHolidays(ctx context.Context, projectID string) ([]domain.Holiday, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, project_id, holiday_date, name, created_at
+		FROM project_holidays
+		WHERE project_id = $1
+		ORDER BY holiday_date ASC
+	`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.Holiday, 0)
+	for rows.Next() {
+		var h domain.Holiday
+		var d time.Time
+		if err := rows.Scan(&h.ID, &h.ProjectID, &d, &h.Name, &h.CreatedAt); err != nil {
+			return nil, err
+		}
+		h.Date = d.Format(domain.DateLayout)
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) CreateHoliday(ctx context.Context, projectID string, in domain.HolidayInput) (domain.Holiday, error) {
+	id := uuid.NewString()
+	var h domain.Holiday
+	var d time.Time
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO project_holidays (id, project_id, holiday_date, name)
+		VALUES ($1, $2, $3::date, $4)
+		ON CONFLICT (project_id, holiday_date) DO UPDATE SET name = EXCLUDED.name
+		RETURNING id, project_id, holiday_date, name, created_at
+	`, id, projectID, in.Date, strings.TrimSpace(in.Name)).Scan(
+		&h.ID, &h.ProjectID, &d, &h.Name, &h.CreatedAt,
+	)
+	if err != nil {
+		return domain.Holiday{}, err
+	}
+	h.Date = d.Format(domain.DateLayout)
+	return h, nil
+}
+
+func (s *PostgresStore) DeleteHoliday(ctx context.Context, projectID, holidayID string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM project_holidays WHERE id = $1 AND project_id = $2`, holidayID, projectID)
 	if err != nil {
 		return err
 	}

@@ -20,6 +20,7 @@ type memoryStore struct {
 	projects map[string]domain.Project
 	tasks    map[string]domain.Task
 	subtasks map[string]domain.SubTask
+	holidays map[string]domain.Holiday
 	seq      int
 }
 
@@ -29,6 +30,7 @@ func newMemoryStore() *memoryStore {
 		projects: make(map[string]domain.Project),
 		tasks:    make(map[string]domain.Task),
 		subtasks: make(map[string]domain.SubTask),
+		holidays: make(map[string]domain.Holiday),
 	}
 }
 
@@ -112,21 +114,17 @@ func (m *memoryStore) ListTasksByProject(_ context.Context, projectID string) ([
 	out := make([]domain.Task, 0)
 	for _, t := range m.tasks {
 		if t.ProjectID == projectID {
-			total, done := 0, 0
+			subs := make([]domain.SubTask, 0)
 			for _, st := range m.subtasks {
 				if st.TaskID == t.ID {
-					total++
-					if st.IsDone {
-						done++
-					}
+					subs = append(subs, st)
 				}
 			}
-			t.SubTaskTotal = total
-			t.SubTaskDone = done
+			t.SubTasks = subs
 			out = append(out, t)
 		}
 	}
-	return out, nil
+	return domain.ApplyWBSRollup(out), nil
 }
 
 func (m *memoryStore) CreateTask(_ context.Context, projectID string, in domain.TaskInput) (domain.Task, error) {
@@ -224,6 +222,31 @@ func (m *memoryStore) DeleteSubTask(_ context.Context, projectID, taskID, subtas
 		return repository.ErrNotFound
 	}
 	delete(m.subtasks, subtaskID)
+	return nil
+}
+
+func (m *memoryStore) ListHolidays(_ context.Context, projectID string) ([]domain.Holiday, error) {
+	out := make([]domain.Holiday, 0)
+	for _, h := range m.holidays {
+		if h.ProjectID == projectID {
+			out = append(out, h)
+		}
+	}
+	return out, nil
+}
+
+func (m *memoryStore) CreateHoliday(_ context.Context, projectID string, in domain.HolidayInput) (domain.Holiday, error) {
+	h := domain.Holiday{ID: m.nextID("h"), ProjectID: projectID, Date: in.Date, Name: in.Name, CreatedAt: time.Now()}
+	m.holidays[h.ID] = h
+	return h, nil
+}
+
+func (m *memoryStore) DeleteHoliday(_ context.Context, projectID, holidayID string) error {
+	h, ok := m.holidays[holidayID]
+	if !ok || h.ProjectID != projectID {
+		return repository.ErrNotFound
+	}
+	delete(m.holidays, holidayID)
 	return nil
 }
 

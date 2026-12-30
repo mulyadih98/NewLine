@@ -46,26 +46,51 @@ type Task struct {
 	StartDate     string       `json:"start_date"` // YYYY-MM-DD
 	EndDate       string       `json:"end_date"`   // YYYY-MM-DD
 	Status        TaskStatus   `json:"status"`
+	Progress      int          `json:"progress"`
 	SubTaskTotal  int          `json:"subtask_total"`
 	SubTaskDone   int          `json:"subtask_done"`
+	SubTasks      []SubTask    `json:"subtasks,omitempty"`
 	CreatedAt     time.Time    `json:"created_at"`
 	UpdatedAt     time.Time    `json:"updated_at"`
 }
 
 type SubTask struct {
-	ID        string    `json:"id"`
-	TaskID    string    `json:"task_id"`
-	Title     string    `json:"title"`
-	IsDone    bool      `json:"is_done"`
-	SortOrder int       `json:"sort_order"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID            string       `json:"id"`
+	TaskID        string       `json:"task_id"`
+	Title         string       `json:"title"`
+	IsDone        bool         `json:"is_done"`
+	Progress      int          `json:"progress"`
+	EstimateValue float64      `json:"estimate_value"`
+	EstimateUnit  EstimateUnit `json:"estimate_unit"`
+	StartDate     string       `json:"start_date,omitempty"`
+	EndDate       string       `json:"end_date,omitempty"`
+	SortOrder     int          `json:"sort_order"`
+	CreatedAt     time.Time    `json:"created_at"`
+	UpdatedAt     time.Time    `json:"updated_at"`
 }
 
 type SubTaskInput struct {
-	Title     string `json:"title"`
-	IsDone    bool   `json:"is_done"`
-	SortOrder int    `json:"sort_order"`
+	Title         string       `json:"title"`
+	IsDone        bool         `json:"is_done"`
+	Progress      *int         `json:"progress,omitempty"`
+	EstimateValue float64      `json:"estimate_value"`
+	EstimateUnit  EstimateUnit `json:"estimate_unit"`
+	StartDate     string       `json:"start_date"`
+	EndDate       string       `json:"end_date"`
+	SortOrder     int          `json:"sort_order"`
+}
+
+type Holiday struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	Date      string    `json:"date"` // YYYY-MM-DD
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type HolidayInput struct {
+	Date string `json:"date"` // YYYY-MM-DD
+	Name string `json:"name"`
 }
 
 type SubTaskProgress struct {
@@ -87,6 +112,7 @@ type TaskInput struct {
 	StartDate     string       `json:"start_date"` // YYYY-MM-DD
 	EndDate       string       `json:"end_date"`   // YYYY-MM-DD
 	Status        TaskStatus   `json:"status"`
+	Progress      *int         `json:"progress,omitempty"`
 	AssigneeID    *string      `json:"assignee_id,omitempty"`
 }
 
@@ -97,4 +123,5 @@ type TimelineSummary struct {
 	TotalTasks     int     `json:"total_tasks"`
 	DoneTasks      int     `json:"done_tasks"`
 	TotalEstHours  float64 `json:"total_estimate_hours"`
+	TotalEstDays   float64 `json:"total_estimate_days"`
 }
