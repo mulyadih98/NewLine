@@ -14,6 +14,7 @@ import (
 
 	"github.com/mulyadih98/NewLine/backend/internal/auth"
 	"github.com/mulyadih98/NewLine/backend/internal/domain"
+	"github.com/mulyadih98/NewLine/backend/internal/export"
 	"github.com/mulyadih98/NewLine/backend/internal/repository"
 )
 
@@ -63,6 +64,7 @@ func (s *Server) Router() http.Handler {
 
 			r.Get("/auth/me", s.handleMe)
 			r.Get("/report/daily", s.handleGlobalDailyReport)
+			r.Get("/timesheet.xlsx", s.handleGlobalTimesheetXLSX)
 
 			r.Get("/projects", s.handleListProjects)
 			r.Post("/projects", s.handleCreateProject)
@@ -108,6 +110,7 @@ func (s *Server) Router() http.Handler {
 				r.Delete("/notes/{noteID}", s.handleDeleteProjectNote)
 
 				r.Get("/report", s.handleProjectDailyReport)
+				r.Get("/timesheet.xlsx", s.handleProjectTimesheetXLSX)
 			})
 		})
 	})
@@ -1005,6 +1008,137 @@ func (s *Server) handleGlobalDailyReport(w http.ResponseWriter, r *http.Request)
 		"report":  report,
 		"members": allMembers,
 	})
+}
+
+func defaultMonthRange(fromStr, toStr string) (string, string) {
+	now := time.Now()
+	if strings.TrimSpace(fromStr) == "" {
+		first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+		fromStr = first.Format(domain.DateLayout)
+	}
+	if strings.TrimSpace(toStr) == "" {
+		last := time.Date(now.Year(), now.Month()+1, 0, 0, 0, 0, 0, time.UTC)
+		toStr = last.Format(domain.DateLayout)
+	}
+	return strings.TrimSpace(fromStr), strings.TrimSpace(toStr)
+}
+
+func (s *Server) handleProjectTimesheetXLSX(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	fromStr, toStr := defaultMonthRange(r.URL.Query().Get("from"), r.URL.Query().Get("to"))
+	assigneeID := strings.TrimSpace(r.URL.Query().Get("assignee_id"))
+
+	project, err := s.store.GetProject(r.Context(), projectID)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch project")
+		return
+	}
+	tasks, err := s.store.ListTasksByProject(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch tasks")
+		return
+	}
+	holidays, err := s.store.ListHolidays(r.Context(), projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to fetch holidays")
+		return
+	}
+
+	scopeName := project.Name
+	if assigneeID != "" {
+		if members, err := s.store.ListProjectMembers(r.Context(), projectID); err == nil {
+			for _, m := range members {
+				if m.UserID == assigneeID {
+					scopeName = fmt.Sprintf("%s (%s)", project.Name, m.Name)
+					break
+				}
+			}
+		}
+	}
+
+	ts, err := domain.BuildDailyTimesheet(fromStr, toStr, scopeName, []domain.ProjectTimesheetInput{
+		{Project: project, Tasks: tasks, Holidays: holidays},
+	}, assigneeID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	data, err := export.RenderTimesheetXLSX(ts)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate xlsx")
+		return
+	}
+
+	filename := fmt.Sprintf("timesheet-%s-%s-to-%s.xlsx", domain.SlugifyColumnKey(project.Name), fromStr, toStr)
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleGlobalTimesheetXLSX(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r.Context())
+	fromStr, toStr := defaultMonthRange(r.URL.Query().Get("from"), r.URL.Query().Get("to"))
+	assigneeID := strings.TrimSpace(r.URL.Query().Get("assignee_id"))
+
+	projects, err := s.store.ListProjectsForUser(r.Context(), claims.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list projects")
+		return
+	}
+
+	inputs := make([]domain.ProjectTimesheetInput, 0, len(projects))
+	scopeName := "All Projects"
+	for _, p := range projects {
+		tasks, err := s.store.ListTasksByProject(r.Context(), p.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to fetch tasks")
+			return
+		}
+		holidays, err := s.store.ListHolidays(r.Context(), p.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to fetch holidays")
+			return
+		}
+		if assigneeID != "" && scopeName == "All Projects" {
+			if members, err := s.store.ListProjectMembers(r.Context(), p.ID); err == nil {
+				for _, m := range members {
+					if m.UserID == assigneeID {
+						scopeName = fmt.Sprintf("All Projects (%s)", m.Name)
+						break
+					}
+				}
+			}
+		}
+		inputs = append(inputs, domain.ProjectTimesheetInput{
+			Project:  p,
+			Tasks:    tasks,
+			Holidays: holidays,
+		})
+	}
+
+	ts, err := domain.BuildDailyTimesheet(fromStr, toStr, scopeName, inputs, assigneeID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	data, err := export.RenderTimesheetXLSX(ts)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate xlsx")
+		return
+	}
+
+	filename := fmt.Sprintf("timesheet-all-projects-%s-to-%s.xlsx", fromStr, toStr)
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -296,4 +296,55 @@ export const api = {
       `/api/v1/report/daily?${q.toString()}`
     );
   },
+
+  async downloadTimesheetXLSX(opts: {
+    projectId?: string;
+    from: string;
+    to: string;
+    assigneeId?: string;
+  }) {
+    const q = new URLSearchParams({ from: opts.from, to: opts.to });
+    if (opts.assigneeId) q.set("assignee_id", opts.assigneeId);
+
+    const path = opts.projectId
+      ? `/api/v1/projects/${opts.projectId}/timesheet.xlsx?${q.toString()}`
+      : `/api/v1/timesheet.xlsx?${q.toString()}`;
+
+    const headers = new Headers();
+    const token = getToken();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}${path}`, { headers });
+    } catch {
+      throw new ApiError("Cannot reach NewLine API server", 0);
+    }
+
+    if (!res.ok) {
+      if (res.status === 401) clearToken();
+      const data = await res.json().catch(() => ({}));
+      throw new ApiError(
+        typeof data.error === "string"
+          ? data.error
+          : `Export failed (${res.status})`,
+        res.status
+      );
+    }
+
+    const blob = await res.blob();
+    const disp = res.headers.get("Content-Disposition") || "";
+    const match = disp.match(/filename="([^"]+)"/);
+    const filename =
+      match?.[1] || `timesheet-${opts.from}-to-${opts.to}.xlsx`;
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
 };

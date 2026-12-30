@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Download } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { formatISODate, todayISO } from "@/lib/timeline";
 
@@ -12,10 +12,25 @@ function offsetDateISO(daysDelta: number): string {
   return formatISODate(d);
 }
 
+function currentMonthBounds(): { first: string; last: string } {
+  const now = new Date();
+  const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const last = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)
+  );
+  return { first: formatISODate(first), last: formatISODate(last) };
+}
+
 export function DailyReportView({ projectId }: { projectId?: string }) {
+  const month = currentMonthBounds();
   const [date, setDate] = useState(todayISO);
   const [assigneeId, setAssigneeId] = useState("");
   const [copied, setCopied] = useState(false);
+
+  const [tsFrom, setTsFrom] = useState(month.first);
+  const [tsTo, setTsTo] = useState(month.last);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const reportQuery = useQuery({
     queryKey: ["daily-report", projectId ?? "global", date, assigneeId],
@@ -47,8 +62,71 @@ export function DailyReportView({ projectId }: { projectId?: string }) {
     }
   }
 
+  async function handleExportXLSX() {
+    setExportError(null);
+    if (tsTo < tsFrom) {
+      setExportError("End date cannot be earlier than start date");
+      return;
+    }
+    setExporting(true);
+    try {
+      await api.downloadTimesheetXLSX({
+        projectId,
+        from: tsFrom,
+        to: tsTo,
+        assigneeId: assigneeId || undefined,
+      });
+    } catch (err) {
+      setExportError(
+        err instanceof ApiError ? err.message : "Failed to export timesheet"
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
+      {/* Timesheet Export Bar */}
+      <div className="border border-border bg-surface px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-ink">
+              Export Timesheet (.xlsx)
+            </span>
+            <span className="text-ink-muted">Period</span>
+            <input
+              type="date"
+              value={tsFrom}
+              onChange={(e) => setTsFrom(e.target.value)}
+              className="border border-border bg-surface px-2 py-1 font-mono text-xs text-ink tabular-nums focus:border-accent focus:outline-none"
+            />
+            <span className="text-ink-muted">to</span>
+            <input
+              type="date"
+              value={tsTo}
+              onChange={(e) => setTsTo(e.target.value)}
+              className="border border-border bg-surface px-2 py-1 font-mono text-xs text-ink tabular-nums focus:border-accent focus:outline-none"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleExportXLSX}
+            disabled={exporting}
+            className="inline-flex items-center gap-1.5 border border-border-strong bg-surface-subtle px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-muted disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {exporting ? "Exporting..." : "Download Excel (.xlsx)"}
+          </button>
+        </div>
+        {exportError ? (
+          <div className="mt-2 border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+            {exportError}
+          </div>
+        ) : null}
+      </div>
+
       {/* Controls bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border border-border bg-surface px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
