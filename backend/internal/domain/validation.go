@@ -132,3 +132,29 @@ func BuildTimelineSummary(tasks []Task) TimelineSummary {
 
 	return summary
 }
+
+func ValidateSubTaskInput(in SubTaskInput) error {
+	if strings.TrimSpace(in.Title) == "" {
+		return ErrEmptyTitle
+	}
+	return nil
+}
+
+func CalculateSubTaskProgress(subtasks []SubTask) SubTaskProgress {
+	total := len(subtasks)
+	if total == 0 {
+		return SubTaskProgress{}
+	}
+	done := 0
+	for _, st := range subtasks {
+		if st.IsDone {
+			done++
+		}
+	}
+	percent := int(math.Round(float64(done) * 100 / float64(total)))
+	return SubTaskProgress{
+		Total:   total,
+		Done:    done,
+		Percent: percent,
+	}
+}

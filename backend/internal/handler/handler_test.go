@@ -19,6 +19,7 @@ type memoryStore struct {
 	users    map[string]domain.User
 	projects map[string]domain.Project
 	tasks    map[string]domain.Task
+	subtasks map[string]domain.SubTask
 	seq      int
 }
 
@@ -27,6 +28,7 @@ func newMemoryStore() *memoryStore {
 		users:    make(map[string]domain.User),
 		projects: make(map[string]domain.Project),
 		tasks:    make(map[string]domain.Task),
+		subtasks: make(map[string]domain.SubTask),
 	}
 }
 
@@ -110,6 +112,17 @@ func (m *memoryStore) ListTasksByProject(_ context.Context, projectID string) ([
 	out := make([]domain.Task, 0)
 	for _, t := range m.tasks {
 		if t.ProjectID == projectID {
+			total, done := 0, 0
+			for _, st := range m.subtasks {
+				if st.TaskID == t.ID {
+					total++
+					if st.IsDone {
+						done++
+					}
+				}
+			}
+			t.SubTaskTotal = total
+			t.SubTaskDone = done
 			out = append(out, t)
 		}
 	}
@@ -155,6 +168,62 @@ func (m *memoryStore) DeleteTask(_ context.Context, projectID, taskID string) er
 		return repository.ErrNotFound
 	}
 	delete(m.tasks, taskID)
+	return nil
+}
+
+func (m *memoryStore) ListSubTasks(_ context.Context, projectID, taskID string) ([]domain.SubTask, error) {
+	t, ok := m.tasks[taskID]
+	if !ok || t.ProjectID != projectID {
+		return nil, repository.ErrNotFound
+	}
+	out := make([]domain.SubTask, 0)
+	for _, st := range m.subtasks {
+		if st.TaskID == taskID {
+			out = append(out, st)
+		}
+	}
+	return out, nil
+}
+
+func (m *memoryStore) CreateSubTask(_ context.Context, projectID, taskID string, in domain.SubTaskInput) (domain.SubTask, error) {
+	t, ok := m.tasks[taskID]
+	if !ok || t.ProjectID != projectID {
+		return domain.SubTask{}, repository.ErrNotFound
+	}
+	st := domain.SubTask{
+		ID: m.nextID("st"), TaskID: taskID, Title: in.Title, IsDone: in.IsDone, SortOrder: in.SortOrder,
+		CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	m.subtasks[st.ID] = st
+	return st, nil
+}
+
+func (m *memoryStore) UpdateSubTask(_ context.Context, projectID, taskID, subtaskID string, in domain.SubTaskInput) (domain.SubTask, error) {
+	t, ok := m.tasks[taskID]
+	if !ok || t.ProjectID != projectID {
+		return domain.SubTask{}, repository.ErrNotFound
+	}
+	st, ok := m.subtasks[subtaskID]
+	if !ok || st.TaskID != taskID {
+		return domain.SubTask{}, repository.ErrNotFound
+	}
+	st.Title = in.Title
+	st.IsDone = in.IsDone
+	st.SortOrder = in.SortOrder
+	m.subtasks[subtaskID] = st
+	return st, nil
+}
+
+func (m *memoryStore) DeleteSubTask(_ context.Context, projectID, taskID, subtaskID string) error {
+	t, ok := m.tasks[taskID]
+	if !ok || t.ProjectID != projectID {
+		return repository.ErrNotFound
+	}
+	st, ok := m.subtasks[subtaskID]
+	if !ok || st.TaskID != taskID {
+		return repository.ErrNotFound
+	}
+	delete(m.subtasks, subtaskID)
 	return nil
 }
 
@@ -236,5 +305,38 @@ func TestEndToEndFlow(t *testing.T) {
 	_ = json.NewDecoder(rec.Body).Decode(&detailResp)
 	if len(detailResp.Tasks) != 1 || detailResp.Timeline.TotalSpanDays != 3 || detailResp.Timeline.TotalEstHours != 24 {
 		t.Fatalf("unexpected detail response: %+v", detailResp)
+	}
+	taskID := detailResp.Tasks[0].ID
+
+	// 7. Create & toggle subtask, then verify parent task counts
+	subBody := `{"title":"Add sticky task column","is_done":false,"sort_order":1}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projResp.Project.ID+"/tasks/"+taskID+"/subtasks", bytes.NewBufferString(subBody))
+	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on create subtask, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var subResp struct {
+		SubTask domain.SubTask `json:"subtask"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&subResp)
+
+	toggleBody := `{"title":"Add sticky task column","is_done":true,"sort_order":1}`
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+projResp.Project.ID+"/tasks/"+taskID+"/subtasks/"+subResp.SubTask.ID, bytes.NewBufferString(toggleBody))
+	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on toggle subtask, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projResp.Project.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	_ = json.NewDecoder(rec.Body).Decode(&detailResp)
+	if detailResp.Tasks[0].SubTaskTotal != 1 || detailResp.Tasks[0].SubTaskDone != 1 {
+		t.Fatalf("expected subtask counts 1/1, got %d/%d", detailResp.Tasks[0].SubTaskDone, detailResp.Tasks[0].SubTaskTotal)
 	}
 }

@@ -1,6 +1,9 @@
 import type {
   Project,
   ProjectInput,
+  SubTask,
+  SubTaskInput,
+  SubTaskProgress,
   Task,
   TaskInput,
   TimelineSummary,
@@ -146,5 +149,45 @@ export const api = {
     return request<void>(`/api/v1/projects/${projectId}/tasks/${taskId}`, {
       method: "DELETE",
     });
+  },
+
+  listSubTasks(projectId: string, taskId: string) {
+    return request<{ subtasks: SubTask[]; progress: SubTaskProgress }>(
+      `/api/v1/projects/${projectId}/tasks/${taskId}/subtasks`
+    );
+  },
+
+  createSubTask(projectId: string, taskId: string, input: SubTaskInput) {
+    return request<{ subtask: SubTask }>(
+      `/api/v1/projects/${projectId}/tasks/${taskId}/subtasks`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  updateSubTask(
+    projectId: string,
+    taskId: string,
+    subtaskId: string,
+    input: SubTaskInput
+  ) {
+    return request<{ subtask: SubTask }>(
+      `/api/v1/projects/${projectId}/tasks/${taskId}/subtasks/${subtaskId}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  deleteSubTask(projectId: string, taskId: string, subtaskId: string) {
+    return request<void>(
+      `/api/v1/projects/${projectId}/tasks/${taskId}/subtasks/${subtaskId}`,
+      {
+        method: "DELETE",
+      }
+    );
   },
 };

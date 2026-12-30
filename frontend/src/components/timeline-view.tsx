@@ -132,9 +132,19 @@ export function TimelineView({
                         {task.title}
                       </span>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] text-ink-muted tabular-nums">
-                      {formatEstimate(task.estimate_value, task.estimate_unit)}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-ink-muted tabular-nums">
+                      {task.subtask_total > 0 ? (
+                        <span
+                          title={`${task.subtask_done} of ${task.subtask_total} actions done`}
+                          className="border border-border bg-surface-subtle px-1 py-0.5 text-[10px] text-ink-secondary"
+                        >
+                          {task.subtask_done}/{task.subtask_total}
+                        </span>
+                      ) : null}
+                      <span>
+                        {formatEstimate(task.estimate_value, task.estimate_unit)}
+                      </span>
+                    </div>
                   </div>
 
                   <div

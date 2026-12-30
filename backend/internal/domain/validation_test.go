@@ -118,3 +118,29 @@ func TestBuildTimelineSummary(t *testing.T) {
 		t.Fatalf("expected 20 total hours (4h + 2d*8h), got %v", got.TotalEstHours)
 	}
 }
+
+func TestValidateSubTaskInput(t *testing.T) {
+	if err := ValidateSubTaskInput(SubTaskInput{Title: "Write unit test"}); err != nil {
+		t.Fatalf("expected valid subtask, got %v", err)
+	}
+	if err := ValidateSubTaskInput(SubTaskInput{Title: "   "}); !errors.Is(err, ErrEmptyTitle) {
+		t.Fatalf("expected ErrEmptyTitle, got %v", err)
+	}
+}
+
+func TestCalculateSubTaskProgress(t *testing.T) {
+	empty := CalculateSubTaskProgress(nil)
+	if empty.Total != 0 || empty.Done != 0 || empty.Percent != 0 {
+		t.Fatalf("expected zero progress, got %+v", empty)
+	}
+
+	items := []SubTask{
+		{Title: "A", IsDone: true},
+		{Title: "B", IsDone: false},
+		{Title: "C", IsDone: true},
+	}
+	got := CalculateSubTaskProgress(items)
+	if got.Total != 3 || got.Done != 2 || got.Percent != 67 {
+		t.Fatalf("expected 2/3 (67%%), got %+v", got)
+	}
+}

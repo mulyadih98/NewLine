@@ -38,6 +38,11 @@ type Store interface {
 	CreateTask(ctx context.Context, projectID string, in domain.TaskInput) (domain.Task, error)
 	UpdateTask(ctx context.Context, projectID, taskID string, in domain.TaskInput) (domain.Task, error)
 	DeleteTask(ctx context.Context, projectID, taskID string) error
+
+	ListSubTasks(ctx context.Context, projectID, taskID string) ([]domain.SubTask, error)
+	CreateSubTask(ctx context.Context, projectID, taskID string, in domain.SubTaskInput) (domain.SubTask, error)
+	UpdateSubTask(ctx context.Context, projectID, taskID, subtaskID string, in domain.SubTaskInput) (domain.SubTask, error)
+	DeleteSubTask(ctx context.Context, projectID, taskID, subtaskID string) error
 }
 
 type PostgresStore struct {
@@ -229,11 +234,16 @@ func (s *PostgresStore) DeleteProject(ctx context.Context, id string) error {
 
 func (s *PostgresStore) ListTasksByProject(ctx context.Context, projectID string) ([]domain.Task, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, project_id, assignee_id, title, description, estimate_value, estimate_unit,
-		       start_date, end_date, status, created_at, updated_at
-		FROM tasks
-		WHERE project_id = $1
-		ORDER BY start_date ASC, end_date ASC, created_at ASC
+		SELECT t.id, t.project_id, t.assignee_id, t.title, t.description, t.estimate_value, t.estimate_unit,
+		       t.start_date, t.end_date, t.status,
+		       COUNT(st.id) AS subtask_total,
+		       COUNT(st.id) FILTER (WHERE st.is_done) AS subtask_done,
+		       t.created_at, t.updated_at
+		FROM tasks t
+		LEFT JOIN subtasks st ON st.task_id = t.id
+		WHERE t.project_id = $1
+		GROUP BY t.id
+		ORDER BY t.start_date ASC, t.end_date ASC, t.created_at ASC
 	`, projectID)
 	if err != nil {
 		return nil, err
@@ -247,7 +257,7 @@ func (s *PostgresStore) ListTasksByProject(ctx context.Context, projectID string
 		if err := rows.Scan(
 			&t.ID, &t.ProjectID, &t.AssigneeID, &t.Title, &t.Description,
 			&t.EstimateValue, &t.EstimateUnit, &startDate, &endDate,
-			&t.Status, &t.CreatedAt, &t.UpdatedAt,
+			&t.Status, &t.SubTaskTotal, &t.SubTaskDone, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -324,6 +334,107 @@ func (s *PostgresStore) UpdateTask(ctx context.Context, projectID, taskID string
 
 func (s *PostgresStore) DeleteTask(ctx context.Context, projectID, taskID string) error {
 	tag, err := s.pool.Exec(ctx, `DELETE FROM tasks WHERE id = $1 AND project_id = $2`, taskID, projectID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) taskBelongsToProject(ctx context.Context, projectID, taskID string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id = $1 AND project_id = $2)`, taskID, projectID).Scan(&exists)
+	return exists, err
+}
+
+func (s *PostgresStore) ListSubTasks(ctx context.Context, projectID, taskID string) ([]domain.SubTask, error) {
+	ok, err := s.taskBelongsToProject(ctx, projectID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrNotFound
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, task_id, title, is_done, sort_order, created_at, updated_at
+		FROM subtasks
+		WHERE task_id = $1
+		ORDER BY sort_order ASC, created_at ASC
+	`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]domain.SubTask, 0)
+	for rows.Next() {
+		var st domain.SubTask
+		if err := rows.Scan(&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.SortOrder, &st.CreatedAt, &st.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, st)
+	}
+	return items, rows.Err()
+}
+
+func (s *PostgresStore) CreateSubTask(ctx context.Context, projectID, taskID string, in domain.SubTaskInput) (domain.SubTask, error) {
+	ok, err := s.taskBelongsToProject(ctx, projectID, taskID)
+	if err != nil {
+		return domain.SubTask{}, err
+	}
+	if !ok {
+		return domain.SubTask{}, ErrNotFound
+	}
+
+	id := uuid.NewString()
+	var st domain.SubTask
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO subtasks (id, task_id, title, is_done, sort_order)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, task_id, title, is_done, sort_order, created_at, updated_at
+	`, id, taskID, strings.TrimSpace(in.Title), in.IsDone, in.SortOrder).Scan(
+		&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
+	)
+	return st, err
+}
+
+func (s *PostgresStore) UpdateSubTask(ctx context.Context, projectID, taskID, subtaskID string, in domain.SubTaskInput) (domain.SubTask, error) {
+	ok, err := s.taskBelongsToProject(ctx, projectID, taskID)
+	if err != nil {
+		return domain.SubTask{}, err
+	}
+	if !ok {
+		return domain.SubTask{}, ErrNotFound
+	}
+
+	var st domain.SubTask
+	err = s.pool.QueryRow(ctx, `
+		UPDATE subtasks
+		SET title = $3, is_done = $4, sort_order = $5, updated_at = NOW()
+		WHERE id = $1 AND task_id = $2
+		RETURNING id, task_id, title, is_done, sort_order, created_at, updated_at
+	`, subtaskID, taskID, strings.TrimSpace(in.Title), in.IsDone, in.SortOrder).Scan(
+		&st.ID, &st.TaskID, &st.Title, &st.IsDone, &st.SortOrder, &st.CreatedAt, &st.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.SubTask{}, ErrNotFound
+	}
+	return st, err
+}
+
+func (s *PostgresStore) DeleteSubTask(ctx context.Context, projectID, taskID, subtaskID string) error {
+	ok, err := s.taskBelongsToProject(ctx, projectID, taskID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotFound
+	}
+
+	tag, err := s.pool.Exec(ctx, `DELETE FROM subtasks WHERE id = $1 AND task_id = $2`, subtaskID, taskID)
 	if err != nil {
 		return err
 	}

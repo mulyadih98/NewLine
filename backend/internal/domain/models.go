@@ -46,8 +46,32 @@ type Task struct {
 	StartDate     string       `json:"start_date"` // YYYY-MM-DD
 	EndDate       string       `json:"end_date"`   // YYYY-MM-DD
 	Status        TaskStatus   `json:"status"`
+	SubTaskTotal  int          `json:"subtask_total"`
+	SubTaskDone   int          `json:"subtask_done"`
 	CreatedAt     time.Time    `json:"created_at"`
 	UpdatedAt     time.Time    `json:"updated_at"`
+}
+
+type SubTask struct {
+	ID        string    `json:"id"`
+	TaskID    string    `json:"task_id"`
+	Title     string    `json:"title"`
+	IsDone    bool      `json:"is_done"`
+	SortOrder int       `json:"sort_order"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type SubTaskInput struct {
+	Title     string `json:"title"`
+	IsDone    bool   `json:"is_done"`
+	SortOrder int    `json:"sort_order"`
+}
+
+type SubTaskProgress struct {
+	Total   int `json:"total"`
+	Done    int `json:"done"`
+	Percent int `json:"percent"`
 }
 
 type ProjectInput struct {

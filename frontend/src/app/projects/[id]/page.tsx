@@ -222,6 +222,7 @@ export default function ProjectDetailPage() {
                 <tr className="border-b border-border bg-surface-subtle text-[11px] font-medium text-ink-muted">
                   <th className="px-4 py-2.5">Task</th>
                   <th className="px-4 py-2.5">Status</th>
+                  <th className="px-4 py-2.5">Actions</th>
                   <th className="px-4 py-2.5">Estimate</th>
                   <th className="px-4 py-2.5">Schedule</th>
                 </tr>
@@ -251,6 +252,11 @@ export default function ProjectDetailPage() {
                           {meta.label}
                         </span>
                       </td>
+                      <td className="px-4 py-2.5 font-mono text-ink-muted tabular-nums whitespace-nowrap">
+                        {task.subtask_total > 0
+                          ? `${task.subtask_done}/${task.subtask_total}`
+                          : "—"}
+                      </td>
                       <td className="px-4 py-2.5 font-mono text-ink-secondary tabular-nums whitespace-nowrap">
                         {formatEstimate(task.estimate_value, task.estimate_unit)}
                       </td>
@@ -268,6 +274,7 @@ export default function ProjectDetailPage() {
 
       {modalOpen ? (
         <TaskFormModal
+          projectId={projectId}
           initial={editingTask}
           submitting={
             createTaskMutation.isPending ||

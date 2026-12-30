@@ -68,6 +68,11 @@ func (s *Server) Router() http.Handler {
 			r.Post("/projects/{projectID}/tasks", s.handleCreateTask)
 			r.Put("/projects/{projectID}/tasks/{taskID}", s.handleUpdateTask)
 			r.Delete("/projects/{projectID}/tasks/{taskID}", s.handleDeleteTask)
+
+			r.Get("/projects/{projectID}/tasks/{taskID}/subtasks", s.handleListSubTasks)
+			r.Post("/projects/{projectID}/tasks/{taskID}/subtasks", s.handleCreateSubTask)
+			r.Put("/projects/{projectID}/tasks/{taskID}/subtasks/{subtaskID}", s.handleUpdateSubTask)
+			r.Delete("/projects/{projectID}/tasks/{taskID}/subtasks/{subtaskID}", s.handleDeleteSubTask)
 		})
 	})
 
@@ -385,6 +390,96 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to delete task")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListSubTasks(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	taskID := chi.URLParam(r, "taskID")
+
+	subtasks, err := s.store.ListSubTasks(r.Context(), projectID, taskID)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "task not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list subtasks")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"subtasks": subtasks,
+		"progress": domain.CalculateSubTaskProgress(subtasks),
+	})
+}
+
+func (s *Server) handleCreateSubTask(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	taskID := chi.URLParam(r, "taskID")
+
+	var in domain.SubTaskInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if err := domain.ValidateSubTaskInput(in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	subtask, err := s.store.CreateSubTask(r.Context(), projectID, taskID, in)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "task not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create subtask")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"subtask": subtask})
+}
+
+func (s *Server) handleUpdateSubTask(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	taskID := chi.URLParam(r, "taskID")
+	subtaskID := chi.URLParam(r, "subtaskID")
+
+	var in domain.SubTaskInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if err := domain.ValidateSubTaskInput(in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	subtask, err := s.store.UpdateSubTask(r.Context(), projectID, taskID, subtaskID, in)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "subtask not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update subtask")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"subtask": subtask})
+}
+
+func (s *Server) handleDeleteSubTask(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "projectID")
+	taskID := chi.URLParam(r, "taskID")
+	subtaskID := chi.URLParam(r, "subtaskID")
+
+	err := s.store.DeleteSubTask(r.Context(), projectID, taskID, subtaskID)
+	if errors.Is(err, repository.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "subtask not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to delete subtask")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

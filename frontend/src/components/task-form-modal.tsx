@@ -1,10 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import { X } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus, Trash2, X } from "lucide-react";
 import { z } from "zod";
+import { api, ApiError } from "@/lib/api";
 import { todayISO } from "@/lib/timeline";
-import type { EstimateUnit, Task, TaskInput, TaskStatus } from "@/lib/types";
+import type {
+  EstimateUnit,
+  SubTask,
+  Task,
+  TaskInput,
+  TaskStatus,
+} from "@/lib/types";
 
 const taskSchema = z
   .object({
@@ -22,6 +30,7 @@ const taskSchema = z
   });
 
 interface TaskFormModalProps {
+  projectId: string;
   initial?: Task | null;
   submitting: boolean;
   serverError?: string | null;
@@ -31,6 +40,7 @@ interface TaskFormModalProps {
 }
 
 export function TaskFormModal({
+  projectId,
   initial,
   submitting,
   serverError,
@@ -38,6 +48,7 @@ export function TaskFormModal({
   onSubmit,
   onDelete,
 }: TaskFormModalProps) {
+  const queryClient = useQueryClient();
   const defaultDate = todayISO();
   const [title, setTitle] = useState(initial?.title ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
@@ -51,6 +62,74 @@ export function TaskFormModal({
   const [endDate, setEndDate] = useState(initial?.end_date ?? defaultDate);
   const [status, setStatus] = useState<TaskStatus>(initial?.status ?? "todo");
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
+  const [subtaskError, setSubtaskError] = useState<string | null>(null);
+
+  const subtasksQuery = useQuery({
+    queryKey: ["subtasks", projectId, initial?.id],
+    queryFn: () => api.listSubTasks(projectId, initial!.id),
+    enabled: Boolean(initial?.id),
+  });
+
+  const invalidateSubtasks = () => {
+    if (!initial?.id) return;
+    queryClient.invalidateQueries({
+      queryKey: ["subtasks", projectId, initial.id],
+    });
+    queryClient.invalidateQueries({ queryKey: ["project", projectId] });
+  };
+
+  const addSubtaskMutation = useMutation({
+    mutationFn: (stTitle: string) =>
+      api.createSubTask(projectId, initial!.id, {
+        title: stTitle,
+        is_done: false,
+        sort_order: subtasksQuery.data?.subtasks.length ?? 0,
+      }),
+    onSuccess: () => {
+      setNewSubtaskTitle("");
+      setSubtaskError(null);
+      invalidateSubtasks();
+    },
+    onError: (err) => {
+      setSubtaskError(
+        err instanceof ApiError ? err.message : "Failed to add action item"
+      );
+    },
+  });
+
+  const toggleSubtaskMutation = useMutation({
+    mutationFn: (st: SubTask) =>
+      api.updateSubTask(projectId, initial!.id, st.id, {
+        title: st.title,
+        is_done: !st.is_done,
+        sort_order: st.sort_order,
+      }),
+    onSuccess: invalidateSubtasks,
+    onError: (err) => {
+      setSubtaskError(
+        err instanceof ApiError ? err.message : "Failed to update action item"
+      );
+    },
+  });
+
+  const deleteSubtaskMutation = useMutation({
+    mutationFn: (subtaskId: string) =>
+      api.deleteSubTask(projectId, initial!.id, subtaskId),
+    onSuccess: invalidateSubtasks,
+    onError: (err) => {
+      setSubtaskError(
+        err instanceof ApiError ? err.message : "Failed to delete action item"
+      );
+    },
+  });
+
+  function handleAddSubtask() {
+    const trimmed = newSubtaskTitle.trim();
+    if (!trimmed) return;
+    addSubtaskMutation.mutate(trimmed);
+  }
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -74,10 +153,13 @@ export function TaskFormModal({
     onSubmit(parsed.data);
   }
 
+  const subtasks = subtasksQuery.data?.subtasks ?? [];
+  const progress = subtasksQuery.data?.progress;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/30 p-4">
-      <div className="w-full max-w-lg border border-border-strong bg-surface">
-        <div className="flex items-center justify-between border-b border-border px-5 py-3">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto border border-border-strong bg-surface">
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-surface px-5 py-3">
           <h2 className="text-sm font-semibold text-ink">
             {initial ? "Edit Task" : "New Task"}
           </h2>
@@ -195,6 +277,99 @@ export function TaskFormModal({
               />
             </div>
           </div>
+
+          {initial ? (
+            <div className="border-t border-border pt-4">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-semibold text-ink">
+                  Sub-tasks / Actions
+                </span>
+                {progress && progress.total > 0 ? (
+                  <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                    {progress.done}/{progress.total} ({progress.percent}%)
+                  </span>
+                ) : null}
+              </div>
+
+              {subtaskError ? (
+                <div className="mb-2 border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+                  {subtaskError}
+                </div>
+              ) : null}
+
+              <div className="mb-2 flex gap-1.5">
+                <input
+                  type="text"
+                  value={newSubtaskTitle}
+                  onChange={(e) => setNewSubtaskTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddSubtask();
+                    }
+                  }}
+                  placeholder="Add an action item and press Enter..."
+                  className="w-full border border-border bg-surface px-2.5 py-1 text-xs text-ink focus:border-accent focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddSubtask}
+                  disabled={
+                    addSubtaskMutation.isPending || !newSubtaskTitle.trim()
+                  }
+                  className="inline-flex shrink-0 items-center gap-1 border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface-muted disabled:opacity-50"
+                >
+                  <Plus className="h-3 w-3" />
+                  Add
+                </button>
+              </div>
+
+              {subtasksQuery.isLoading ? (
+                <div className="py-2 text-xs text-ink-muted">
+                  Loading actions...
+                </div>
+              ) : subtasks.length === 0 ? (
+                <div className="border border-dashed border-border py-2.5 text-center text-xs text-ink-muted">
+                  No action items yet.
+                </div>
+              ) : (
+                <ul className="divide-y divide-border border border-border">
+                  {subtasks.map((st) => (
+                    <li
+                      key={st.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                    >
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={st.is_done}
+                          onChange={() => toggleSubtaskMutation.mutate(st)}
+                          className="h-3.5 w-3.5 accent-accent"
+                        />
+                        <span
+                          className={`truncate ${
+                            st.is_done
+                              ? "text-ink-muted line-through"
+                              : "text-ink"
+                          }`}
+                        >
+                          {st.title}
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => deleteSubtaskMutation.mutate(st.id)}
+                        className="p-0.5 text-ink-muted hover:text-red-600"
+                        aria-label="Delete action item"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : null}
 
           <div className="flex items-center justify-between border-t border-border pt-4">
             {initial && onDelete ? (

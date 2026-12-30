@@ -29,8 +29,32 @@ export interface Task {
   start_date: string; // YYYY-MM-DD
   end_date: string; // YYYY-MM-DD
   status: TaskStatus;
+  subtask_total: number;
+  subtask_done: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface SubTask {
+  id: string;
+  task_id: string;
+  title: string;
+  is_done: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SubTaskProgress {
+  total: number;
+  done: number;
+  percent: number;
+}
+
+export interface SubTaskInput {
+  title: string;
+  is_done: boolean;
+  sort_order?: number;
 }
 
 export interface TimelineSummary {
